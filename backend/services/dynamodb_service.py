@@ -22,7 +22,7 @@ def convert_to_decimal(value):
     return Decimal(str(value))
 
 
-def save_observation(observation):
+def build_observation_item(observation):
 
     item = {
         "station_id": str(observation["station_id"]),
@@ -44,9 +44,44 @@ def save_observation(observation):
         item["pm10_unit"] = pm10["unit"]
         item["pm10_observed_at"] = pm10["observed_at"]
 
-    table.put_item(Item=item)
+    return item
+
+
+def save_observations(observations):
+
+    if not observations:
+        return {
+            "success": True,
+            "written": 0
+        }
+
+    items = [
+        build_observation_item(observation)
+        for observation in observations
+    ]
+
+    # Boto3 automatically groups writes into batches
+    # and retries unprocessed items.
+    with table.batch_writer() as batch:
+
+        for item in items:
+            batch.put_item(Item=item)
 
     return {
         "success": True,
-        "station_id": item["station_id"]
+        "written": len(items)
+    }
+
+
+def save_observation(observation):
+    """
+    Retained for compatibility with any existing code
+    that writes a single observation.
+    """
+
+    result = save_observations([observation])
+
+    return {
+        "success": result["success"],
+        "station_id": str(observation["station_id"])
     }

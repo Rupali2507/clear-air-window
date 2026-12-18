@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   MapPin,
   Wind,
@@ -39,41 +39,62 @@ function App() {
     }));
   };
 
-  // Search locations using Photon geocoding API
-  const handleLocationSearch = async () => {
+  // Automatically search after the user pauses typing.
+  // Abort previous requests so outdated results cannot replace newer ones.
+  useEffect(() => {
     const query = locationSearch.trim();
 
-    if (query.length < 3) {
-      setError("Please enter at least 3 characters to search.");
+    // Do not search again after a suggestion has been selected.
+    if (selectedLocation && query === selectedLocation) {
+      setLocationResults([]);
+      setSearchingLocation(false);
       return;
     }
 
-    setSearchingLocation(true);
-    setError("");
-    setLocationResults([]);
-
-    try {
-      const response = await fetch(
-        `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`
-      );
-
-      if (!response.ok) {
-        throw new Error("Location search failed. Please try again.");
-      }
-
-      const data = await response.json();
-
-      setLocationResults(data.features || []);
-
-      if (!data.features?.length) {
-        setError("No matching locations found. Try another search.");
-      }
-    } catch (err) {
-      setError(err.message || "Unable to search for this location.");
-    } finally {
+    if (query.length < 3) {
+      setLocationResults([]);
       setSearchingLocation(false);
+      return;
     }
-  };
+
+    const controller = new AbortController();
+
+    const timer = setTimeout(async () => {
+      setSearchingLocation(true);
+      setError("");
+
+      try {
+        const response = await fetch(
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`,
+          { signal: controller.signal }
+        );
+
+        if (!response.ok) {
+          throw new Error("Location search failed. Please try again.");
+        }
+
+        const data = await response.json();
+        setLocationResults(data.features || []);
+
+        if (!data.features?.length) {
+          setError("No matching locations found. Try another search.");
+        }
+      } catch (err) {
+        if (err.name !== "AbortError") {
+          setError(err.message || "Unable to search for this location.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearchingLocation(false);
+        }
+      }
+    }, 500);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [locationSearch, selectedLocation]);
 
   // Select a location from search results
   const handleSelectLocation = (feature) => {
@@ -292,59 +313,36 @@ function App() {
               </div>
 
               {/* Location Search */}
-              <div>
+              <div className="relative">
                 <label className="mb-2 block text-sm text-gray-400">
                   Search location
                 </label>
 
-                <div className="flex gap-2">
+                <div className="relative">
                   <input
+                    type="text"
                     value={locationSearch}
-                    onChange={(e) => {
-                      setLocationSearch(e.target.value);
-                      setSelectedLocation("");
-
-                      setForm((previous) => ({
-                        ...previous,
-                        latitude: null,
-                        longitude: null,
-                      }));
-
-                      setLocationResults([]);
-                      setResult(null);
-                      setError("");
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleLocationSearch();
-                      }
-                    }}
-                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0c1018] px-4 py-3 outline-none focus:border-emerald-400"
-                    placeholder="City, area or landmark"
+                    onChange={(e) => setLocationSearch(e.target.value)}
+                    placeholder="Type here to test..."
+                    className="w-full rounded-xl border border-white/10 bg-[#0c1018] px-4 py-3 text-white outline-none"
                   />
 
-                  <button
-                    type="button"
-                    onClick={handleLocationSearch}
-                    disabled={searchingLocation}
-                    className="flex items-center justify-center rounded-xl bg-emerald-400 px-4 text-[#0c1018] transition hover:bg-emerald-300 disabled:opacity-50"
-                    aria-label="Search location"
-                  >
+                  <div className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2">
                     {searchingLocation ? (
-                      <RefreshCw className="animate-spin" size={18} />
+                      <RefreshCw
+                        size={18}
+                        className="animate-spin text-emerald-400"
+                      />
                     ) : (
-                      <Search size={18} />
+                      <Search size={18} className="text-gray-400" />
                     )}
-                  </button>
+                  </div>
                 </div>
 
-                {/* Search Results */}
                 {locationResults.length > 0 && (
-                  <div className="mt-2 overflow-hidden rounded-xl border border-white/10 bg-[#0c1018]">
+                  <div className="absolute z-50 mt-2 max-h-64 w-full overflow-y-auto rounded-xl border border-white/10 bg-[#171b24] shadow-2xl">
                     {locationResults.map((feature, index) => {
                       const properties = feature.properties;
-
                       const label = [
                         properties.name,
                         properties.city,
@@ -362,16 +360,13 @@ function App() {
                           key={`${feature.geometry.coordinates.join(",")}-${index}`}
                           type="button"
                           onClick={() => handleSelectLocation(feature)}
-                          className="flex w-full items-start gap-3 border-b border-white/5 px-4 py-3 text-left last:border-0 hover:bg-white/5"
+                          className="flex w-full items-center gap-3 border-b border-white/5 px-4 py-3 text-left text-sm text-gray-300 last:border-0 hover:bg-white/10"
                         >
                           <MapPin
-                            size={18}
-                            className="mt-1 shrink-0 text-emerald-400"
+                            size={17}
+                            className="shrink-0 text-emerald-400"
                           />
-
-                          <span className="text-sm text-gray-300">
-                            {label || "Unnamed location"}
-                          </span>
+                          {label || "Unnamed location"}
                         </button>
                       );
                     })}
@@ -380,10 +375,7 @@ function App() {
 
                 {selectedLocation && (
                   <p className="mt-2 text-xs text-emerald-400">
-                    <CheckCircle2
-                      size={14}
-                      className="mr-1 inline"
-                    />
+                    <CheckCircle2 size={14} className="mr-1 inline" />
                     Selected: {selectedLocation}
                   </p>
                 )}

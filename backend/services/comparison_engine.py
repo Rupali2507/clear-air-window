@@ -1,12 +1,19 @@
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
 from services.station_service import discover_stations
 from services.aqi_service import get_station_data
-from services.dynamodb_service import save_observation
+from services.dynamodb_service import save_observations
 from services.practice_decision import generate_practice_decision
 from services.intelligence import (
     calculate_distance,
     calculate_freshness,
     calculate_reliability
 )
+
+
+MAX_WORKERS = 5
+
 
 def calculate_data_coverage(comparisons, total_stations):
 
@@ -22,10 +29,7 @@ def calculate_data_coverage(comparisons, total_stations):
 
     for station in comparisons:
 
-        freshness = (
-            station["data_reliability"]["freshness"]["status"]
-        )
-
+        freshness = station["data_reliability"]["freshness"]["status"]
         coverage[freshness] += 1
 
         age = station["data_reliability"]["freshness"]["age_minutes"]
@@ -51,23 +55,108 @@ def calculate_data_coverage(comparisons, total_stations):
         )
     }
 
+
+def fetch_station_data(station):
+
+    station_id = station["station_id"]
+    start = time.perf_counter()
+
+    try:
+        data = get_station_data(station_id)
+
+        fetch_time = time.perf_counter() - start
+
+        print(
+            f"[PARALLEL FETCH] Station {station_id} | "
+            f"Completed in {fetch_time:.2f}s"
+        )
+
+        return station, data, fetch_time, None
+
+    except Exception as error:
+
+        fetch_time = time.perf_counter() - start
+
+        return station, None, fetch_time, error
+
+
 def compare_ground(ground_name, latitude, longitude, radius=25000):
+
+    total_start = time.perf_counter()
+
+    # 1. STATION DISCOVERY
+
+    discovery_start = time.perf_counter()
 
     stations = discover_stations(latitude, longitude, radius)
 
+    discovery_time = time.perf_counter() - discovery_start
+
+    print(
+        f"\n[PROFILE] Station discovery: "
+        f"{discovery_time:.2f}s | "
+        f"Stations found: {len(stations)}"
+    )
+
     comparisons = []
+    observations_to_save = []
 
-    for station in stations:
+    # 2. PARALLEL OPENAQ FETCHING
 
-        distance = calculate_distance(
-            latitude,
-            longitude,
-            station["latitude"],
-            station["longitude"]
+    fetch_start = time.perf_counter()
+
+    fetched_results = []
+
+    if stations:
+
+        worker_count = min(MAX_WORKERS, len(stations))
+
+        print(
+            f"[PARALLEL FETCH] Starting {len(stations)} stations "
+            f"with {worker_count} workers"
         )
 
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+
+            futures = {
+                executor.submit(fetch_station_data, station): station
+                for station in stations
+            }
+
+            for future in as_completed(futures):
+
+                fetched_results.append(future.result())
+
+    parallel_fetch_time = time.perf_counter() - fetch_start
+
+    print(
+        f"[PROFILE] Parallel OpenAQ fetching completed in "
+        f"{parallel_fetch_time:.2f}s"
+    )
+
+    # 3. PROCESS STATION RESULTS
+
+    for station, data, fetch_time, error in fetched_results:
+
+        station_id = station["station_id"]
+
+        if error:
+
+            print(
+                f"[ERROR] Station {station_id} fetch failed: {error}"
+            )
+
+            continue
+
         try:
-            data = get_station_data(station["station_id"])
+
+            distance = calculate_distance(
+                latitude,
+                longitude,
+                station["latitude"],
+                station["longitude"]
+            )
+
             observations = data["observations"]
 
             pollutants = {}
@@ -122,7 +211,7 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
                 "assessment": "Raw pollutant concentrations; not AQI"
             }
 
-            # STORE OBSERVATIONS
+            # COLLECT OBSERVATIONS FOR BATCH WRITE
 
             available_timestamps = [
                 pollutant["observed_at"]
@@ -133,19 +222,19 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
 
                 latest_timestamp = max(available_timestamps)
 
-                save_observation({
-                    "station_id": station["station_id"],
+                observations_to_save.append({
+                    "station_id": station_id,
                     "station_name": station["station_name"],
                     "observed_at": latest_timestamp,
                     "pm25": pollutants.get("pm25"),
                     "pm10": pollutants.get("pm10")
                 })
 
-            # INCLUDE STATION EVEN IF DATA IS UNAVAILABLE
+            # INCLUDE STATION IN COMPARISON
 
             comparisons.append({
 
-                "station_id": station["station_id"],
+                "station_id": station_id,
 
                 "station_name": station["station_name"],
 
@@ -168,10 +257,40 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
         except Exception as error:
 
             print(
-                f"Station {station['station_id']} failed: {error}"
+                f"[ERROR] Station {station_id} processing failed: {error}"
             )
 
-    # POLLUTION RANKING
+    # 4. BATCH WRITE TO DYNAMODB
+
+    db_start = time.perf_counter()
+
+    database_status = "success"
+
+    try:
+
+        db_result = save_observations(observations_to_save)
+
+        print(
+            f"[DYNAMODB] Batch write completed | "
+            f"Records: {db_result['written']}"
+        )
+
+    except Exception as error:
+
+        database_status = "failed"
+
+        print(
+            f"[DYNAMODB ERROR] Batch write failed: {error}"
+        )
+
+    db_time = time.perf_counter() - db_start
+
+    print(
+        f"[PROFILE] DynamoDB batch write: {db_time:.2f}s | "
+        f"Status: {database_status}"
+    )
+
+    # 5. POLLUTION RANKING
 
     pollution_ranking = sorted(
         [
@@ -181,7 +300,7 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
         key=lambda x: x["pollution"]["pm25"]["value"]
     )
 
-    # RELIABILITY RANKING
+    # 6. RELIABILITY RANKING
 
     reliability_ranking = sorted(
         comparisons,
@@ -190,11 +309,30 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
         ),
         reverse=True
     )
+
+    # 7. PRACTICE DECISION
+
     practice_decision = generate_practice_decision(comparisons)
+
+    # 8. DATA COVERAGE
+
     data_coverage = calculate_data_coverage(
         comparisons,
         len(stations)
     )
+
+    total_time = time.perf_counter() - total_start
+
+    print("\n========== PERFORMANCE SUMMARY ==========")
+    print(f"Station discovery: {discovery_time:.2f}s")
+    print(f"Parallel OpenAQ fetching: {parallel_fetch_time:.2f}s")
+    print(f"DynamoDB batch write: {db_time:.2f}s")
+    print(f"Stations discovered: {len(stations)}")
+    print(f"Stations successfully compared: {len(comparisons)}")
+    print(f"Database status: {database_status}")
+    print(f"Total comparison time: {total_time:.2f}s")
+    print("=========================================\n")
+
     return {
 
         "ground_name": ground_name,
@@ -211,7 +349,9 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
         "pollution_ranking": pollution_ranking,
 
         "reliability_ranking": reliability_ranking,
+
         "practice_decision": practice_decision,
+
         "data_coverage": data_coverage,
 
     }
