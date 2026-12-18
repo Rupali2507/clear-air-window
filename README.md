@@ -1,90 +1,119 @@
 # Clear Air Window 🌍
 
-**Evidence-based air quality insights for outdoor activity planning.**
+**Find a better air window. Make informed outdoor decisions.**
 
-Clear Air Window is a location-independent application designed to help outdoor activity organizers assess nearby air-quality monitoring stations before planning outdoor activities.
+Clear Air Window is a location-independent, evidence-based air-quality assessment platform designed to help outdoor activity organizers make informed decisions before planning outdoor activities.
 
-The application discovers nearby monitoring stations, retrieves pollutant observations, evaluates data freshness and evidence reliability, and presents comparisons through an interactive dashboard.
+The application discovers nearby air-quality monitoring stations, compares pollutant concentrations, evaluates observation freshness, and assesses the reliability of available monitoring evidence through an interactive dashboard.
+
+🌐 **Live Demo:** https://clear-air-window-9s94ib.amplify.app/
+
+---
 
 ## 🎯 Problem Statement
 
-Outdoor activities such as cricket practice, football training and other sports are affected by air quality.
+Outdoor activities such as cricket practice, football training, and other sports are influenced by environmental conditions, particularly air quality.
 
 However, organizers often face challenges:
-- Identifying nearby air-quality monitoring stations.
-- Comparing pollutant concentrations across stations.
-- Understanding how recent the available measurements are.
-- Determining whether the available data is reliable enough to support a decision.
 
-Clear Air Window aims to make this information easier to understand.
+- Identifying nearby air-quality monitoring stations.
+- Comparing pollutant concentrations across multiple stations.
+- Understanding how recent available measurements are.
+- Evaluating whether monitoring data is reliable enough to support a decision.
+- Making informed decisions without confusing pollutant concentrations with official AQI measurements.
+
+Clear Air Window addresses these challenges by transforming raw monitoring data into understandable, evidence-based insights.
 
 ## ✨ Key Features
 
-- Location-based air-quality station discovery.
-- Comparison of nearby monitoring stations.
-- PM2.5 and PM10 concentration analysis.
-- Distance calculation between monitoring stations and selected locations.
-- Observation freshness classification.
-- Evidence reliability scoring.
-- Pollution and reliability rankings.
-- Evidence-based practice assessment.
-- Historical observation storage using DynamoDB.
+- **Location-Based Discovery:** Find nearby air-quality monitoring stations using geographical coordinates.
+- **Multi-Station Comparison:** Compare pollutant measurements across multiple stations.
+- **Pollutant Analysis:** Evaluate PM2.5 and PM10 concentrations.
+- **Distance Assessment:** Calculate the distance between the selected location and monitoring stations.
+- **Data Freshness Evaluation:** Classify observations based on their age.
+- **Evidence Reliability Scoring:** Evaluate monitoring evidence using distance, freshness, and pollutant availability.
+- **Pollution Ranking:** Compare stations based on pollutant concentrations.
+- **Reliability Ranking:** Identify stations with stronger monitoring evidence.
+- **Evidence-Based Practice Assessment:** Avoid unsupported recommendations when monitoring evidence is insufficient.
+- **Historical Data Storage:** Store observations using Amazon DynamoDB.
 
 ## 🛠️ Technology Stack
 
 | Component | Technology |
 |---|---|
-| Frontend | React, Vite |
+| Frontend | React.js, Vite |
 | Styling | Tailwind CSS |
 | Backend | Python, FastAPI |
 | External Data | OpenAQ API v3 |
 | Database | Amazon DynamoDB |
 | Serverless Compute | AWS Lambda |
 | API Management | Amazon API Gateway |
-| Scheduling | Amazon EventBridge |
 | Frontend Hosting | AWS Amplify |
+| Version Control | Git, GitHub |
 
-## 🏗️ Architecture
+## 🏗️ System Architecture
 
 ```text
-React Frontend
-      |
-      v
-API Gateway
-      |
-      v
-AWS Lambda / Backend API
-      |
-      +------------------+
-      |                  |
-      v                  v
-   OpenAQ             DynamoDB
-      |
-      v
-Station Observations
-      |
-      v
-Comparison Engine
-      |
-      +------------------+
-      |         |        |
-      v         v        v
-  Distance  Freshness  Reliability
-      |         |        |
-      +---------+--------+
-                |
-                v
+                 USER
+                   |
+                   v
+          React + Vite Frontend
+                   |
+                   v
+             AWS Amplify
+                   |
+                   v
+           Amazon API Gateway
+                   |
+                   v
+              AWS Lambda
+                   |
+          +--------+--------+
+          |                 |
+          v                 v
+      OpenAQ API         DynamoDB
+          |                 |
+          v                 v
+   Monitoring Data    Historical Storage
+          |
+          v
+    Comparison Engine
+          |
+    +-----+------+----------------+
+    |            |                |
+    v            v                v
+ Distance     Freshness      Reliability
+ Assessment   Evaluation      Scoring
+    |            |                |
+    +------------+----------------+
+                 |
+                 v
         Practice Assessment
-                |
-                v
-          Dashboard
+                 |
+                 v
+          Results Dashboard
 ```
 
-EventBridge is intended to trigger scheduled data collection through Lambda.
+### AWS Deployment
 
-## 🧠 Intelligence and Assessment
+The application is deployed using AWS serverless infrastructure.
 
-Clear Air Window evaluates monitoring evidence using three factors:
+| AWS Service | Responsibility |
+|---|---|
+| AWS Amplify | Hosts the React frontend |
+| AWS API Gateway | Exposes the backend HTTP endpoint |
+| AWS Lambda | Executes backend comparison logic |
+| Amazon DynamoDB | Stores historical observations |
+
+**Production frontend:**  
+https://clear-air-window-9s94ib.amplify.app/
+
+**Backend API:**  
+`https://9fst28sxh0.execute-api.ap-southeast-2.amazonaws.com`
+
+## 🧠 Evidence Intelligence
+
+The application evaluates monitoring evidence using three factors:
 
 | Factor | Weight |
 |---|---:|
@@ -92,7 +121,7 @@ Clear Air Window evaluates monitoring evidence using three factors:
 | Data Freshness | 40% |
 | PM2.5 Availability | 20% |
 
-The current freshness classification is:
+### Observation Freshness Classification
 
 | Observation Age | Status |
 |---|---|
@@ -101,15 +130,17 @@ The current freshness classification is:
 | Up to 180 minutes | Stale |
 | Above 180 minutes | Very Stale |
 
-The reliability score is a heuristic designed to help compare evidence quality. It is not an official air-quality standard or calibrated probability.
+The reliability score is a heuristic designed to compare evidence quality. It is not an official air-quality standard or calibrated probability.
 
-### Important Limitations
+### Responsible Decision-Making
 
-- PM2.5 and PM10 values represent pollutant concentrations, not AQI.
+Clear Air Window follows an evidence-first approach:
+
+- PM2.5 and PM10 values represent pollutant concentrations in µg/m³, not AQI.
 - Nearby monitoring stations do not directly measure conditions at the selected ground.
-- A lower pollutant concentration does not automatically establish that a location is safe.
+- Lower pollutant concentrations do not automatically establish that a location is safe.
+- Stale or insufficient observations must not produce unsupported practice recommendations.
 - The application does not currently predict future air quality.
-- Practice-time recommendations require sufficient historical observations and further validation.
 
 ## 📁 Project Structure
 
@@ -153,11 +184,11 @@ clear-air-window/
 ### 1. Clone the repository
 
 ```bash
-git clone <YOUR_REPOSITORY_URL>
+git clone https://github.com/Rupali2507/clear-air-window.git
 cd clear-air-window
 ```
 
-### 2. Backend setup
+### 2. Backend Setup
 
 ```bash
 cd backend
@@ -185,17 +216,14 @@ uvicorn main:app --reload
 
 Backend runs at:
 
-```text
-http://127.0.0.1:8000
-```
+`http://127.0.0.1:8000`
 
-### 3. Frontend setup
+### 3. Frontend Setup
 
 Open another terminal:
 
 ```bash
 cd frontend
-
 npm install
 ```
 
@@ -211,21 +239,19 @@ Start the frontend:
 npm run dev
 ```
 
-Open the local Vite URL shown in the terminal.
+Open the local Vite URL displayed in the terminal.
 
-## ☁️ AWS Deployment
+### Production Environment Configuration
 
-The planned production architecture uses:
+For the deployed frontend, configure the following environment variable in AWS Amplify:
 
-1. AWS Lambda for serverless backend execution.
-2. Amazon API Gateway for HTTP access.
-3. Amazon DynamoDB for observation storage.
-4. Amazon EventBridge for scheduled collection.
-5. AWS Amplify for frontend hosting.
+```env
+VITE_API_BASE_URL=https://9fst28sxh0.execute-api.ap-southeast-2.amazonaws.com
+```
 
-Deployment configuration and environment variables must be set separately for each environment.
+Environment variables must be configured separately for local development and production.
 
-Never commit API keys, AWS credentials or `.env` files.
+Never commit API keys, AWS credentials, or `.env` files.
 
 ## 🚀 Future Enhancements
 
@@ -235,25 +261,35 @@ Never commit API keys, AWS credentials or `.env` files.
 - Historical air-quality trend analysis.
 - Hourly air-quality comparisons.
 - More robust evidence-based practice recommendations.
+- Scheduled observation collection.
 - Improved mobile responsiveness.
-- Production deployment and monitoring.
+- Enhanced production monitoring and observability.
 
 ## 📊 Project Status
 
-**Development in progress.**
+**Live Deployment – Development and Enhancement Ongoing**
 
-The backend comparison pipeline, OpenAQ integration and DynamoDB storage have been implemented and tested locally.
+The project currently includes:
 
-Frontend stabilization, performance improvements and final cloud deployment are ongoing.
+- React frontend deployed on AWS Amplify.
+- Python backend deployed using AWS Lambda.
+- HTTP API integration through Amazon API Gateway.
+- OpenAQ API v3 integration.
+- DynamoDB observation storage.
+- Location-based monitoring station discovery.
+- Pollutant comparison and evidence reliability assessment.
+- Production frontend successfully communicating with the deployed backend.
 
-## 📄 Data Source
+Further work is focused on improving performance, historical analysis, data coverage, and the quality of evidence-based recommendations.
 
-Air-quality observations are currently retrieved from the OpenAQ API.
+## 📡 Data Source
 
-Official documentation: https://docs.openaq.org/
+Air-quality observations are retrieved from the OpenAQ API.
+
+Documentation: https://docs.openaq.org/
 
 ## ⚠️ Disclaimer
 
-Clear Air Window is an informational decision-support application. Its results should not be interpreted as official AQI measurements, medical advice or a guarantee of outdoor safety.
+Clear Air Window is an informational decision-support application. Its results should not be interpreted as official AQI measurements, medical advice, or a guarantee of outdoor safety.
 
 Always consider official local air-quality advisories when making outdoor activity decisions.
