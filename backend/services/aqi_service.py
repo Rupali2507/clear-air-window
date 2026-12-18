@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 API_KEY = os.getenv("OPENAQ_API_KEY")
+
 BASE_URL = "https://api.openaq.org/v3"
 
 HEADERS = {
@@ -20,11 +21,16 @@ def get_station_data(location_id):
     latest_url = f"{BASE_URL}/locations/{location_id}/latest"
 
     sensors_response = requests.get(
-        sensors_url, headers=HEADERS, timeout=30
+        sensors_url,
+        headers=HEADERS,
+        timeout=30
     )
 
     latest_response = requests.get(
-        latest_url, headers=HEADERS, timeout=30
+        latest_url,
+        headers=HEADERS,
+        params={"limit": 100},
+        timeout=30
     )
 
     sensors_response.raise_for_status()
@@ -33,8 +39,12 @@ def get_station_data(location_id):
     sensors = sensors_response.json()["results"]
     readings = latest_response.json()["results"]
 
+    # Build sensor lookup
     sensor_map = {
-        sensor["id"]: sensor.get("parameter", {}).get("name")
+        sensor["id"]: {
+            "parameter": sensor.get("parameter", {}).get("name"),
+            "unit": sensor.get("parameter", {}).get("units")
+        }
         for sensor in sensors
     }
 
@@ -45,6 +55,8 @@ def get_station_data(location_id):
     for reading in readings:
 
         sensor_id = reading.get("sensorsId")
+        sensor_info = sensor_map.get(sensor_id, {})
+
         timestamp = reading.get("datetime", {}).get("utc")
 
         if not timestamp:
@@ -54,29 +66,27 @@ def get_station_data(location_id):
             timestamp.replace("Z", "+00:00")
         )
 
-        age_minutes = (
-            now - observed_at
-        ).total_seconds() / 60
+        age_minutes = max(
+            0,
+            (now - observed_at).total_seconds() / 60
+        )
+
+        if age_minutes <= 30:
+            freshness = "fresh"
+        elif age_minutes <= 60:
+            freshness = "aging"
+        elif age_minutes <= 180:
+            freshness = "stale"
+        else:
+            freshness = "very_stale"
 
         observations.append({
-            "parameter": sensor_map.get(sensor_id, "unknown"),
+            "parameter": sensor_info.get("parameter", "unknown"),
             "value": reading.get("value"),
-            "unit": next(
-                (
-                    s["parameter"]["units"]
-                    for s in sensors
-                    if s["id"] == sensor_id
-                ),
-                None
-            ),
+            "unit": sensor_info.get("unit"),
             "observed_at": timestamp,
             "age_minutes": round(age_minutes, 2),
-            "freshness": (
-                "fresh" if age_minutes <= 30
-                else "aging" if age_minutes <= 60
-                else "stale" if age_minutes <= 180
-                else "very_stale"
-            )
+            "freshness": freshness
         })
 
     return {

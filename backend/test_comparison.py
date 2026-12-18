@@ -34,3 +34,15 @@ for station in result["reliability_ranking"]:
         "| Confidence:", confidence["confidence_score"],
         "| Label:", confidence["confidence_label"]
     )
+
+print("\n========== PRACTICE DECISION ==========\n")
+
+import json
+
+print(json.dumps(
+    result["practice_decision"],
+    indent=4
+))    
+
+print("\n========== DATA COVERAGE ==========\n")
+print(json.dumps(result["data_coverage"], indent=4))

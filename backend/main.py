@@ -25,7 +25,7 @@ class GroundRequest(BaseModel):
     ground_name: str = Field(..., min_length=1)
     latitude: float = Field(..., ge=-90, le=90)
     longitude: float = Field(..., ge=-180, le=180)
-    radius: int = Field(default=25000, ge=1000, le=50000)
+    radius: int = Field(default=25000, ge=1000, le=25000)
 
 
 @app.get("/")

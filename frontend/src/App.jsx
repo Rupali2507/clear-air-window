@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Database,
   Gauge,
+  Search,
 } from "lucide-react";
 
 import { compareGround } from "./services/api";
@@ -16,21 +17,104 @@ import StationMap from "./components/StationMap";
 function App() {
   const [form, setForm] = useState({
     ground_name: "Test Cricket Ground",
-    latitude: "25.615",
-    longitude: "85.142",
+    latitude: null,
+    longitude: null,
     radius: "25000",
   });
+
+  const [locationSearch, setLocationSearch] = useState("");
+  const [locationResults, setLocationResults] = useState([]);
+  const [searchingLocation, setSearchingLocation] = useState(false);
+  const [selectedLocation, setSelectedLocation] = useState("");
 
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  // Handle ground name and radius changes
   const handleChange = (e) => {
-    setForm({ ...form, [e.target.name]: e.target.value });
+    setForm((previous) => ({
+      ...previous,
+      [e.target.name]: e.target.value,
+    }));
   };
 
+  // Search locations using Photon geocoding API
+  const handleLocationSearch = async () => {
+    const query = locationSearch.trim();
+
+    if (query.length < 3) {
+      setError("Please enter at least 3 characters to search.");
+      return;
+    }
+
+    setSearchingLocation(true);
+    setError("");
+    setLocationResults([]);
+
+    try {
+      const response = await fetch(
+        `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=5`
+      );
+
+      if (!response.ok) {
+        throw new Error("Location search failed. Please try again.");
+      }
+
+      const data = await response.json();
+
+      setLocationResults(data.features || []);
+
+      if (!data.features?.length) {
+        setError("No matching locations found. Try another search.");
+      }
+    } catch (err) {
+      setError(err.message || "Unable to search for this location.");
+    } finally {
+      setSearchingLocation(false);
+    }
+  };
+
+  // Select a location from search results
+  const handleSelectLocation = (feature) => {
+    const [longitude, latitude] = feature.geometry.coordinates;
+    const properties = feature.properties;
+
+    const locationName = [
+      properties.name,
+      properties.city,
+      properties.state,
+      properties.country,
+    ]
+      .filter(Boolean)
+      .filter((value, index, array) => array.indexOf(value) === index)
+      .join(", ");
+
+    setForm((previous) => ({
+      ...previous,
+      latitude,
+      longitude,
+    }));
+
+    setSelectedLocation(locationName);
+    setLocationSearch(locationName);
+    setLocationResults([]);
+    setError("");
+    setResult(null);
+  };
+
+  // Compare nearby air quality stations
   const handleCompare = async (e) => {
     e.preventDefault();
+
+    if (
+      form.latitude === null ||
+      form.longitude === null ||
+      !selectedLocation
+    ) {
+      setError("Please search and select a location first.");
+      return;
+    }
 
     setLoading(true);
     setError("");
@@ -60,7 +144,8 @@ function App() {
       setResult(data);
     } catch (err) {
       setError(
-        err.response?.data?.message ||
+        err.response?.data?.detail ||
+          err.response?.data?.message ||
           err.message ||
           "Something went wrong. Please try again."
       );
@@ -69,8 +154,34 @@ function App() {
     }
   };
 
+  // API response data
   const pollutionRanking = result?.pollution_ranking || [];
   const reliabilityRanking = result?.reliability_ranking || [];
+  const practiceDecision = result?.practice_decision;
+
+  // Decision status styling
+  const decisionStyles = {
+    INSUFFICIENT_EVIDENCE: {
+      label: "Insufficient Evidence",
+      color: "text-red-400",
+      background: "bg-red-400/10",
+      border: "border-red-400/20",
+    },
+    REVIEW_REQUIRED: {
+      label: "Review Required",
+      color: "text-yellow-400",
+      background: "bg-yellow-400/10",
+      border: "border-yellow-400/20",
+    },
+  };
+
+  const decisionStyle =
+    decisionStyles[practiceDecision?.decision_status] || {
+      label: "Not Available",
+      color: "text-gray-400",
+      background: "bg-gray-400/10",
+      border: "border-gray-400/20",
+    };
 
   const getFreshnessColor = (status) => {
     switch (status) {
@@ -80,8 +191,10 @@ function App() {
         return "text-yellow-400 bg-yellow-400/10";
       case "stale":
         return "text-orange-400 bg-orange-400/10";
-      default:
+      case "very_stale":
         return "text-red-400 bg-red-400/10";
+      default:
+        return "text-gray-400 bg-gray-400/10";
     }
   };
 
@@ -100,7 +213,6 @@ function App() {
 
   return (
     <div className="min-h-screen bg-[#0c1018] text-white">
-
       {/* Navbar */}
       <nav className="border-b border-white/10 px-6 py-5">
         <div className="mx-auto flex max-w-7xl items-center justify-between">
@@ -113,6 +225,7 @@ function App() {
               <h1 className="text-xl font-bold tracking-tight">
                 Clear Air Window
               </h1>
+
               <p className="text-xs text-gray-400">
                 Evidence-based outdoor activity intelligence
               </p>
@@ -126,7 +239,6 @@ function App() {
       </nav>
 
       <main className="mx-auto max-w-7xl space-y-8 px-6 py-10">
-
         {/* Hero */}
         <section>
           <p className="mb-3 text-sm font-medium uppercase tracking-[0.2em] text-emerald-400">
@@ -154,16 +266,17 @@ function App() {
 
             <div>
               <h3 className="font-semibold">Ground Configuration</h3>
+
               <p className="text-sm text-gray-400">
-                Enter the location you want to evaluate.
+                Enter your ground name and search for its location.
               </p>
             </div>
           </div>
 
           <form onSubmit={handleCompare}>
-            <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
-
-              <div className="lg:col-span-2">
+            <div className="grid gap-5 md:grid-cols-2">
+              {/* Ground Name */}
+              <div>
                 <label className="mb-2 block text-sm text-gray-400">
                   Ground name
                 </label>
@@ -178,38 +291,105 @@ function App() {
                 />
               </div>
 
+              {/* Location Search */}
               <div>
                 <label className="mb-2 block text-sm text-gray-400">
-                  Latitude
+                  Search location
                 </label>
 
-                <input
-                  required
-                  type="number"
-                  step="any"
-                  name="latitude"
-                  value={form.latitude}
-                  onChange={handleChange}
-                  className="w-full rounded-xl border border-white/10 bg-[#0c1018] px-4 py-3 outline-none focus:border-emerald-400"
-                />
+                <div className="flex gap-2">
+                  <input
+                    value={locationSearch}
+                    onChange={(e) => {
+                      setLocationSearch(e.target.value);
+                      setSelectedLocation("");
+
+                      setForm((previous) => ({
+                        ...previous,
+                        latitude: null,
+                        longitude: null,
+                      }));
+
+                      setLocationResults([]);
+                      setResult(null);
+                      setError("");
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleLocationSearch();
+                      }
+                    }}
+                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0c1018] px-4 py-3 outline-none focus:border-emerald-400"
+                    placeholder="City, area or landmark"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={handleLocationSearch}
+                    disabled={searchingLocation}
+                    className="flex items-center justify-center rounded-xl bg-emerald-400 px-4 text-[#0c1018] transition hover:bg-emerald-300 disabled:opacity-50"
+                    aria-label="Search location"
+                  >
+                    {searchingLocation ? (
+                      <RefreshCw className="animate-spin" size={18} />
+                    ) : (
+                      <Search size={18} />
+                    )}
+                  </button>
+                </div>
+
+                {/* Search Results */}
+                {locationResults.length > 0 && (
+                  <div className="mt-2 overflow-hidden rounded-xl border border-white/10 bg-[#0c1018]">
+                    {locationResults.map((feature, index) => {
+                      const properties = feature.properties;
+
+                      const label = [
+                        properties.name,
+                        properties.city,
+                        properties.state,
+                        properties.country,
+                      ]
+                        .filter(Boolean)
+                        .filter(
+                          (value, i, array) => array.indexOf(value) === i
+                        )
+                        .join(", ");
+
+                      return (
+                        <button
+                          key={`${feature.geometry.coordinates.join(",")}-${index}`}
+                          type="button"
+                          onClick={() => handleSelectLocation(feature)}
+                          className="flex w-full items-start gap-3 border-b border-white/5 px-4 py-3 text-left last:border-0 hover:bg-white/5"
+                        >
+                          <MapPin
+                            size={18}
+                            className="mt-1 shrink-0 text-emerald-400"
+                          />
+
+                          <span className="text-sm text-gray-300">
+                            {label || "Unnamed location"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {selectedLocation && (
+                  <p className="mt-2 text-xs text-emerald-400">
+                    <CheckCircle2
+                      size={14}
+                      className="mr-1 inline"
+                    />
+                    Selected: {selectedLocation}
+                  </p>
+                )}
               </div>
 
-              <div>
-                <label className="mb-2 block text-sm text-gray-400">
-                  Longitude
-                </label>
-
-                <input
-                  required
-                  type="number"
-                  step="any"
-                  name="longitude"
-                  value={form.longitude}
-                  onChange={handleChange}
-                  className="w-full rounded-xl border border-white/10 bg-[#0c1018] px-4 py-3 outline-none focus:border-emerald-400"
-                />
-              </div>
-
+              {/* Search Radius */}
               <div>
                 <label className="mb-2 block text-sm text-gray-400">
                   Search radius
@@ -225,15 +405,13 @@ function App() {
                   <option value="10000">10 km</option>
                   <option value="15000">15 km</option>
                   <option value="25000">25 km</option>
-                  <option value="50000">50 km</option>
                 </select>
               </div>
-
             </div>
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !selectedLocation}
               className="mt-6 flex items-center justify-center gap-2 rounded-xl bg-emerald-400 px-6 py-3 font-semibold text-[#0c1018] transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loading ? (
@@ -257,7 +435,7 @@ function App() {
             <AlertTriangle className="mt-1 shrink-0" />
 
             <div>
-              <p className="font-semibold">Comparison failed</p>
+              <p className="font-semibold">Request failed</p>
               <p className="mt-1 text-sm">{error}</p>
             </div>
           </div>
@@ -266,12 +444,9 @@ function App() {
         {/* Results */}
         {result && (
           <section className="space-y-6">
-
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-2xl font-bold">
-                  Comparison Results
-                </h3>
+                <h3 className="text-2xl font-bold">Comparison Results</h3>
 
                 <p className="mt-1 text-sm text-gray-400">
                   {result.ground_name} · {result.stations_found} stations found
@@ -286,7 +461,6 @@ function App() {
 
             {/* Summary Cards */}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-
               <Card>
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-gray-400">Stations found</p>
@@ -331,10 +505,128 @@ function App() {
                   Around selected ground
                 </p>
               </Card>
-
             </div>
 
-            {/* FULL WIDTH MAP - OUTSIDE SUMMARY GRID */}
+            {/* Practice Decision */}
+            <Card className="w-full">
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-semibold">Practice Decision</h3>
+
+                  <p className="mt-1 text-sm text-gray-400">
+                    Assessment based on available monitoring evidence.
+                  </p>
+                </div>
+
+                <span
+                  className={`rounded-full border px-4 py-2 text-sm font-semibold ${decisionStyle.color} ${decisionStyle.background} ${decisionStyle.border}`}
+                >
+                  {decisionStyle.label}
+                </span>
+              </div>
+
+              {practiceDecision ? (
+                <>
+                  <p className="mb-6 leading-7 text-gray-300">
+                    {practiceDecision.summary}
+                  </p>
+
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl bg-white/5 p-4">
+                      <p className="text-sm text-gray-400">
+                        Stations with PM2.5
+                      </p>
+
+                      <p className="mt-2 text-2xl font-bold">
+                        {practiceDecision.stations_with_pm25 ?? 0}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-white/5 p-4">
+                      <p className="text-sm text-gray-400">
+                        Fresh observations
+                      </p>
+
+                      <p className="mt-2 text-2xl font-bold">
+                        {practiceDecision.fresh_stations ?? 0}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-white/5 p-4">
+                      <p className="text-sm text-gray-400">
+                        Lowest reported PM2.5
+                      </p>
+
+                      <p className="mt-2 text-2xl font-bold text-emerald-400">
+                        {practiceDecision.best_reported_pm25
+                          ? `${practiceDecision.best_reported_pm25.value} µg/m³`
+                          : "N/A"}
+                      </p>
+
+                      <p className="mt-1 text-xs text-gray-400">
+                        {practiceDecision.best_reported_pm25?.station ||
+                          "No station"}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-white/5 p-4">
+                      <p className="text-sm text-gray-400">
+                        Strongest evidence
+                      </p>
+
+                      <p className="mt-2 text-2xl font-bold text-blue-400">
+                        {practiceDecision.strongest_evidence?.score ?? "N/A"}
+                        {practiceDecision.strongest_evidence ? "/100" : ""}
+                      </p>
+
+                      <p className="mt-1 text-xs text-gray-400">
+                        {practiceDecision.strongest_evidence?.station ||
+                          "No station"}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Limitations */}
+                  <div className="mt-6 rounded-xl border border-orange-400/20 bg-orange-400/5 p-5">
+                    <div className="mb-3 flex items-center gap-2">
+                      <AlertTriangle
+                        className="text-orange-400"
+                        size={19}
+                      />
+
+                      <h4 className="font-semibold text-orange-300">
+                        Important considerations
+                      </h4>
+                    </div>
+
+                    <ul className="space-y-2">
+                      {(practiceDecision.limitations || []).map(
+                        (limitation, index) => (
+                          <li
+                            key={index}
+                            className="flex gap-2 text-sm leading-6 text-gray-300"
+                          >
+                            <span className="text-orange-400">•</span>
+                            {limitation}
+                          </li>
+                        )
+                      )}
+                    </ul>
+                  </div>
+
+                  <p className="mt-4 text-xs text-gray-500">
+                    This is an evidence assessment, not an official AQI
+                    classification or a declaration of outdoor activity safety.
+                  </p>
+                </>
+              ) : (
+                <p className="text-sm text-gray-400">
+                  Practice decision data is not available in this response.
+                </p>
+              )}
+            </Card>
+
+            {/* Monitoring Station Map */}
             <Card className="w-full">
               <h3 className="mb-2 text-lg font-semibold">
                 Monitoring Station Map
@@ -353,9 +645,7 @@ function App() {
             {/* Pollution Ranking */}
             <Card>
               <div className="mb-5">
-                <h3 className="text-lg font-semibold">
-                  Pollution Ranking
-                </h3>
+                <h3 className="text-lg font-semibold">Pollution Ranking</h3>
 
                 <p className="mt-1 text-sm text-gray-400">
                   Stations ordered by PM2.5 concentration, lowest first.
@@ -375,46 +665,53 @@ function App() {
                   </thead>
 
                   <tbody>
-                    {pollutionRanking.map((station, index) => (
-                      <tr
-                        key={station.station_id}
-                        className="border-b border-white/5 transition hover:bg-white/[0.03]"
-                      >
-                        <td className="px-3 py-4">
-                          <div className="flex items-center gap-3">
-                            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/5 text-xs text-gray-400">
-                              {index + 1}
+                    {pollutionRanking.map((station, index) => {
+                      const freshness =
+                        station.data_reliability?.freshness?.status ||
+                        station.pollution?.pm25?.freshness ||
+                        "unavailable";
+
+                      return (
+                        <tr
+                          key={station.station_id}
+                          className="border-b border-white/5 transition hover:bg-white/[0.03]"
+                        >
+                          <td className="px-3 py-4">
+                            <div className="flex items-center gap-3">
+                              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/5 text-xs text-gray-400">
+                                {index + 1}
+                              </span>
+
+                              <span className="font-medium">
+                                {station.station_name}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-4 text-gray-300">
+                            {formatValue(station.distance_km)} km
+                          </td>
+
+                          <td className="px-3 py-4 font-semibold text-white">
+                            {formatValue(station.pollution?.pm25?.value)}
+                          </td>
+
+                          <td className="px-3 py-4 text-gray-300">
+                            {formatValue(station.pollution?.pm10?.value)}
+                          </td>
+
+                          <td className="px-3 py-4">
+                            <span
+                              className={`rounded-full px-3 py-1 text-xs ${getFreshnessColor(
+                                freshness
+                              )}`}
+                            >
+                              {freshness}
                             </span>
-
-                            <span className="font-medium">
-                              {station.station_name}
-                            </span>
-                          </div>
-                        </td>
-
-                        <td className="px-3 py-4 text-gray-300">
-                          {formatValue(station.distance_km)} km
-                        </td>
-
-                        <td className="px-3 py-4 font-semibold text-white">
-                          {formatValue(station.pollution?.pm25?.value)}
-                        </td>
-
-                        <td className="px-3 py-4 text-gray-300">
-                          {formatValue(station.pollution?.pm10?.value)}
-                        </td>
-
-                        <td className="px-3 py-4">
-                          <span
-                            className={`rounded-full px-3 py-1 text-xs ${getFreshnessColor(
-                              station.pollution?.pm25?.freshness
-                            )}`}
-                          >
-                            {station.pollution?.pm25?.freshness || "Unknown"}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -428,9 +725,7 @@ function App() {
             {/* Reliability Ranking */}
             <Card>
               <div className="mb-5">
-                <h3 className="text-lg font-semibold">
-                  Data Reliability
-                </h3>
+                <h3 className="text-lg font-semibold">Data Reliability</h3>
 
                 <p className="mt-1 text-sm text-gray-400">
                   A heuristic assessment of distance, freshness and PM2.5
@@ -441,7 +736,8 @@ function App() {
               <div className="space-y-5">
                 {reliabilityRanking.map((station) => {
                   const score =
-                    station.data_reliability?.confidence?.confidence_score ?? 0;
+                    station.data_reliability?.confidence?.confidence_score ??
+                    0;
 
                   return (
                     <div key={station.station_id}>
@@ -489,22 +785,24 @@ function App() {
                 </p>
               </div>
             </div>
-
           </section>
         )}
 
         {/* Initial State */}
         {!result && !loading && !error && (
           <div className="rounded-2xl border border-dashed border-white/10 py-16 text-center">
-            <Wind className="mx-auto mb-4 text-emerald-400" size={42} />
+            <Wind
+              className="mx-auto mb-4 text-emerald-400"
+              size={42}
+            />
 
             <h3 className="text-xl font-semibold">
               Ready to evaluate your ground?
             </h3>
 
             <p className="mt-2 text-sm text-gray-400">
-              Enter the ground coordinates above to discover nearby monitoring
-              stations.
+              Search and select your ground location to discover nearby
+              monitoring stations.
             </p>
           </div>
         )}
@@ -516,7 +814,6 @@ function App() {
           Monitoring data is indicative and does not replace official health
           advisories.
         </footer>
-
       </main>
     </div>
   );
