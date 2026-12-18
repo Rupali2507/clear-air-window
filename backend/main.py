@@ -1,0 +1,57 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from services.comparison_engine import compare_ground
+
+
+app = FastAPI(
+    title="Clear Air Window API",
+    description="Air quality comparison for outdoor practice grounds",
+    version="1.0.0"
+)
+
+
+# Allow requests from the local React frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class GroundRequest(BaseModel):
+    ground_name: str = Field(..., min_length=1)
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    radius: int = Field(default=25000, ge=1000, le=50000)
+
+
+@app.get("/")
+def home():
+    return {
+        "message": "Clear Air Window API is running"
+    }
+
+
+@app.post("/compare")
+def compare(request: GroundRequest):
+
+    try:
+        result = compare_ground(
+            ground_name=request.ground_name,
+            latitude=request.latitude,
+            longitude=request.longitude,
+            radius=request.radius
+        )
+
+        return result
+
+    except Exception as error:
+        print("API error:", str(error))
+
+        raise HTTPException(
+            status_code=500,
+            detail="Internal server error"
+        )
