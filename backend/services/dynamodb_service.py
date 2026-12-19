@@ -1,87 +1,50 @@
-import boto3
-import os
-from decimal import Decimal
+"""
+Compatibility layer for the request path (compare_ground).
 
-dynamodb = boto3.resource(
-    "dynamodb",
-    region_name="ap-southeast-2"
+Observations are now stored one item per pollutant (see
+services/observation_store.py), so PM2.5 and PM10 each keep their own
+timestamp. The public functions below keep their old names and call
+signatures so existing callers keep working.
+
+The deterministic keys make writes idempotent: if the scheduled collector
+and a user request see the same observation, it is stored once.
+(Phase 3 moves this write out of the request path entirely.)
+"""
+
+from services.observation_store import (
+    build_items_from_observation,
+    write_readings,
 )
-
-TABLE_NAME = os.getenv(
-    "DYNAMODB_TABLE",
-    "ClearAirObservations"
-)
-
-table = dynamodb.Table(TABLE_NAME)
-
-
-def convert_to_decimal(value):
-    if value is None:
-        return None
-
-    return Decimal(str(value))
-
-
-def build_observation_item(observation):
-
-    item = {
-        "station_id": str(observation["station_id"]),
-        "observed_at": observation["observed_at"],
-        "station_name": observation["station_name"],
-        "source": "OpenAQ"
-    }
-
-    pm25 = observation.get("pm25")
-    pm10 = observation.get("pm10")
-
-    if pm25:
-        item["pm25"] = convert_to_decimal(pm25["value"])
-        item["pm25_unit"] = pm25["unit"]
-        item["pm25_observed_at"] = pm25["observed_at"]
-
-    if pm10:
-        item["pm10"] = convert_to_decimal(pm10["value"])
-        item["pm10_unit"] = pm10["unit"]
-        item["pm10_observed_at"] = pm10["observed_at"]
-
-    return item
 
 
 def save_observations(observations):
 
     if not observations:
-        return {
-            "success": True,
-            "written": 0
-        }
+        return {"success": True, "written": 0, "duplicates": 0, "failed": 0}
 
-    items = [
-        build_observation_item(observation)
-        for observation in observations
-    ]
+    items = []
 
-    # Boto3 automatically groups writes into batches
-    # and retries unprocessed items.
-    with table.batch_writer() as batch:
+    for observation in observations:
+        items.extend(
+            build_items_from_observation(observation, collected_by="compare")
+        )
 
-        for item in items:
-            batch.put_item(Item=item)
+    result = write_readings(items)
 
     return {
-        "success": True,
-        "written": len(items)
+        "success": result["failed"] == 0,
+        "written": result["new"],          # newly stored observations
+        "duplicates": result["duplicate"],  # already stored, left untouched
+        "failed": result["failed"],
     }
 
 
 def save_observation(observation):
-    """
-    Retained for compatibility with any existing code
-    that writes a single observation.
-    """
+    """Retained for compatibility with code that writes a single observation."""
 
     result = save_observations([observation])
 
     return {
         "success": result["success"],
-        "station_id": str(observation["station_id"])
+        "station_id": str(observation["station_id"]),
     }

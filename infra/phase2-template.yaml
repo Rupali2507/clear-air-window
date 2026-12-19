@@ -1,0 +1,101 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Clear Air Window - Phase 2 historical collection foundation.
+  Readings table, collection-run table, scheduled collector Lambda.
+  (Phase 4 extends this into full infrastructure-as-code.)
+
+Parameters:
+  OpenAqApiKey:
+    Type: String
+    NoEcho: true
+    Description: OpenAQ API key. Phase 4 moves this to Secrets Manager / SSM.
+  ScheduleExpression:
+    Type: String
+    Default: rate(30 minutes)
+    Description: >
+      How often to collect. Sources publish hourly, so 30 minutes catches each
+      value soon after it appears. Confirm OpenAQ rate limits before shortening.
+  RetentionDays:
+    Type: Number
+    Default: 365
+  CollectionLocations:
+    Type: String
+    Default: '[{"name":"Patna","latitude":25.5941,"longitude":85.1376,"radius":25000}]'
+    Description: JSON list of locations whose nearby stations are collected.
+
+Resources:
+  ReadingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearAirReadings
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: station_id, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: station_id, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  RunsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearAirCollectionRuns
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: job, AttributeType: S }
+        - { AttributeName: started_at, AttributeType: S }
+      KeySchema:
+        - { AttributeName: job, KeyType: HASH }
+        - { AttributeName: started_at, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  CollectorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: clear-air-window-collector
+      CodeUri: ../backend/
+      Handler: collector_handler.lambda_handler
+      Runtime: python3.13
+      Timeout: 120
+      MemorySize: 256
+      # No automatic retries: the next scheduled run is the retry, and every
+      # write is idempotent anyway.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+      Environment:
+        Variables:
+          OPENAQ_API_KEY: !Ref OpenAqApiKey
+          READINGS_TABLE: !Ref ReadingsTable
+          RUNS_TABLE: !Ref RunsTable
+          RETENTION_DAYS: !Ref RetentionDays
+          COLLECTION_LOCATIONS: !Ref CollectionLocations
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:Query]
+              Resource: [!GetAtt ReadingsTable.Arn, !GetAtt RunsTable.Arn]
+      Events:
+        Schedule:
+          Type: Schedule
+          Properties:
+            Schedule: !Ref ScheduleExpression
+            Description: Collect latest PM2.5 / PM10 observations
+
+Outputs:
+  ReadingsTableArn:
+    Value: !GetAtt ReadingsTable.Arn
+    Description: >
+      Add dynamodb:PutItem on this ARN to the role of the existing compare
+      Lambda (it still writes observations until Phase 3), and set its
+      READINGS_TABLE env var to ClearAirReadings.
+  CollectorFunctionName:
+    Value: !Ref CollectorFunction

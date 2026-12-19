@@ -165,9 +165,20 @@ clear-air-window/
 │   │   ├── intelligence.py
 │   │   ├── comparison_engine.py
 │   │   ├── practice_decision.py
+│   │   ├── evidence.py
+│   │   ├── observation_store.py   # per-pollutant history store
+│   │   ├── collector.py           # scheduled collection run
+│   │   ├── coverage.py            # coverage and collection success
 │   │   └── dynamodb_service.py
-│   ├── lambda_function.py
+│   ├── lambda_function.py         # compare API
+│   ├── collector_handler.py       # scheduled collector (EventBridge)
+│   ├── history_cli.py             # inspect stored history
 │   └── .env
+│
+├── infra/
+│   └── phase2-template.yaml       # tables, TTL, collector, schedule
+├── docs/
+│   └── phase2-decisions.md
 │
 └── README.md
 ```
@@ -203,8 +214,12 @@ Create a `.env` file inside the backend directory:
 
 ```env
 OPENAQ_API_KEY=your_openaq_api_key
-DYNAMODB_TABLE=ClearAirObservations
+READINGS_TABLE=ClearAirReadings
+RUNS_TABLE=ClearAirCollectionRuns
 ```
+
+`DYNAMODB_TABLE` (the legacy `ClearAirObservations` table) is no longer written.
+See `docs/phase2-decisions.md`.
 
 Configure AWS credentials securely if using DynamoDB locally.
 
@@ -253,6 +268,21 @@ Environment variables must be configured separately for local development and pr
 
 Never commit API keys, AWS credentials, or `.env` files.
 
+### Historical collection
+
+```bash
+pip install -r requirements-dev.txt     # tests (moto mocks DynamoDB)
+python -m pytest test_phase2.py test_1.py
+
+python history_cli.py collect           # one collection run now
+python history_cli.py runs --hours 168  # run success rate
+python history_cli.py coverage --station <id> --hours 168
+python history_cli.py history  --station <id> --pollutant pm25 --hours 24
+```
+
+Deploy the tables and the scheduled collector with `infra/phase2-template.yaml`
+(`sam deploy --template-file infra/phase2-template.yaml --guided`).
+
 ## 🚀 Future Enhancements
 
 - Integration of additional authoritative air-quality data sources.
@@ -261,7 +291,6 @@ Never commit API keys, AWS credentials, or `.env` files.
 - Historical air-quality trend analysis.
 - Hourly air-quality comparisons.
 - More robust evidence-based practice recommendations.
-- Scheduled observation collection.
 - Improved mobile responsiveness.
 - Enhanced production monitoring and observability.
 
@@ -275,7 +304,8 @@ The project currently includes:
 - Python backend deployed using AWS Lambda.
 - HTTP API integration through Amazon API Gateway.
 - OpenAQ API v3 integration.
-- DynamoDB observation storage.
+- DynamoDB observation storage, one item per pollutant observation.
+- Scheduled collection (EventBridge + collector Lambda) with per-run status records and coverage reporting.
 - Location-based monitoring station discovery.
 - Pollutant comparison and evidence reliability assessment.
 - Production frontend successfully communicating with the deployed backend.
