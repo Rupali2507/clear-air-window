@@ -30,7 +30,7 @@ MAX_RETRIES = int(os.getenv("UPSTREAM_MAX_RETRIES", "2"))
 BACKOFF_BASE_SECONDS = float(os.getenv("UPSTREAM_BACKOFF_BASE", "0.4"))
 BACKOFF_MAX_SECONDS = float(os.getenv("UPSTREAM_BACKOFF_MAX", "3"))
 RETRY_AFTER_MAX_SECONDS = 5.0
-
+MIN_RETRY_ATTEMPT_SECONDS = 0.5
 BREAKER_FAILURE_THRESHOLD = int(os.getenv("BREAKER_FAILURE_THRESHOLD", "5"))
 BREAKER_COOLDOWN_SECONDS = float(os.getenv("BREAKER_COOLDOWN_SECONDS", "30"))
 
@@ -285,7 +285,7 @@ def get_json(
 
         if deadline is not None:
             # Leave time for the retry itself; otherwise give up now.
-            if deadline.remaining() <= delay + 0.25:
+            if deadline.remaining() <= delay + MIN_RETRY_ATTEMPT_SECONDS:
                 raise DeadlineExceeded(
                     "request deadline reached while retrying the upstream"
                 ) from last_error

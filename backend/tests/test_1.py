@@ -254,8 +254,8 @@ def test_invalid_readings_are_never_ranked_or_saved(run):
     result = run([station(1)], data)
 
     assert result["pollution_ranking"] == []
-    saved = run.saved[0]
-    assert saved["pm25"] is None and saved["pm10"]["value"] == 70
+    assert run.saved == []
+
     issues = result["reliability_ranking"][0]["data_issues"]
     assert any(i["code"] == "invalid_reading" for i in issues)
 
@@ -296,8 +296,9 @@ def test_inactive_station_is_listed_separately_not_ranked_or_saved(run):
     assert result["stations_compared"] == 1
     assert result["data_coverage"]["stations_inactive"] == 1
     assert result["older_pm25_readings"] == []
-    # the decade-old reading must not be written to the database
-    assert [o["station_id"] for o in run.saved] == [2]
+
+    # The comparison API must not persist observations.
+    assert run.saved == []
 
 
 def test_ninety_minute_old_hourly_reading_is_ranked(run):
