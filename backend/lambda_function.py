@@ -3,7 +3,7 @@ import json
 from services.comparison_engine import compare_ground
 from services.http_client import CircuitOpenError, ProviderUnavailable
 from services.rate_limit import client_key, limiter
-
+from services.ground_comparison import compare_grounds
 CORS_HEADERS = {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*"
@@ -40,6 +40,29 @@ def lambda_handler(event, context):
             body = json.loads(body)
         elif body is None:
             body = event
+
+        if "grounds" in body:
+            # One multi-ground request makes up to one upstream comparison
+            # per ground, so it spends one rate-limit token per ground.
+            grounds = body["grounds"]
+            units = len(grounds) if isinstance(grounds, list) else 1
+            units = min(max(units, 1), 4)
+
+            for _ in range(units - 1):
+                allowed, retry_after = limiter.allow(client_key(event))
+
+                if not allowed:
+                    return _response(
+                        429,
+                        {
+                            "error": "Too many requests. Please wait and try again.",
+                            "code": "rate_limited",
+                            "retry_after_seconds": retry_after
+                        },
+                        {"Retry-After": str(retry_after)}
+                    )
+
+            return _response(200, compare_grounds(grounds))
 
         ground_name = body["ground_name"]
         latitude = float(body["latitude"])

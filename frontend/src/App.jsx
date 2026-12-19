@@ -10,7 +10,7 @@ import {
   Gauge,
   Search,
 } from "lucide-react";
-
+import GroundCompare from "./components/GroundCompare";
 import { compareGround } from "./services/api";
 import StationMap from "./components/StationMap";
 
@@ -70,7 +70,7 @@ function App() {
     longitude: null,
     radius: "25000",
   });
-
+    const [mode, setMode] = useState("single");
   const [locationSearch, setLocationSearch] = useState("");
   const [locationResults, setLocationResults] = useState([]);
   const [searchingLocation, setSearchingLocation] = useState(false);
@@ -412,7 +412,31 @@ function App() {
             before planning outdoor activities.
           </p>
         </section>
+                 {/* Mode toggle */}
+        <div className="flex gap-2">
+          {[
+            ["single", "Single ground"],
+            ["multi", "Compare grounds"],
+          ].map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setMode(value)}
+              className={`rounded-full border px-4 py-2 text-sm transition ${
+                mode === value
+                  ? "border-emerald-400 bg-emerald-400/10 text-emerald-400"
+                  : "border-white/10 text-gray-400 hover:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
+        {mode === "multi" && <GroundCompare />}
+
+        {mode === "single" && (
+        <div className="space-y-8">
         {/* Ground Configuration */}
         <Card>
           <div className="mb-6 flex items-center gap-3">
@@ -1034,7 +1058,8 @@ function App() {
             </p>
           </div>
         )}
-
+        </div>
+        )}
         {/* Footer */}
         <footer className="border-t border-white/10 py-6 text-center text-xs text-gray-500">
           Clear Air Window · Powered by OpenAQ and AWS

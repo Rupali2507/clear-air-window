@@ -14,4 +14,6 @@ dist/
 
 # AWS deployment artifacts
 backend/clear-air-window.zip
-backend/lambda_package/
+backend/lambda_package/samconfig.toml
+.aws-sam/
+lambda_package

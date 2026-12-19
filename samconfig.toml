@@ -1,0 +1,14 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "sam-app"
+resolve_s3 = true
+s3_prefix = "sam-app"
+region = "ap-southeast-2"
+profile = "admin"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "ScheduleExpression=\"rate(30 minutes)\" RetentionDays=\"365\" CollectionLocations=\"[{\\\"name\\\":\\\"Patna\\\",\\\"latitude\\\":25.5941,\\\"longitude\\\":85.1376,\\\"radius\\\":25000}]\""
+image_repositories = []
+
+[default.global.parameters]
+region = "ap-southeast-2"

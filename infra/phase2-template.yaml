@@ -29,7 +29,11 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       TableName: ClearAirReadings
-      BillingMode: PAY_PER_REQUEST
+      BillingMode: PROVISIONED
+      TableClass: STANDARD
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 10
       AttributeDefinitions:
         - { AttributeName: station_id, AttributeType: S }
         - { AttributeName: sk, AttributeType: S }
@@ -39,14 +43,16 @@ Resources:
       TimeToLiveSpecification:
         AttributeName: expires_at
         Enabled: true
-      PointInTimeRecoverySpecification:
-        PointInTimeRecoveryEnabled: true
 
   RunsTable:
     Type: AWS::DynamoDB::Table
     Properties:
       TableName: ClearAirCollectionRuns
-      BillingMode: PAY_PER_REQUEST
+      BillingMode: PROVISIONED
+      TableClass: STANDARD
+      ProvisionedThroughput:
+        ReadCapacityUnits: 2
+        WriteCapacityUnits: 2
       AttributeDefinitions:
         - { AttributeName: job, AttributeType: S }
         - { AttributeName: started_at, AttributeType: S }
@@ -62,7 +68,11 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       TableName: ClearAirCache
-      BillingMode: PAY_PER_REQUEST
+      BillingMode: PROVISIONED
+      TableClass: STANDARD
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
       AttributeDefinitions:
         - { AttributeName: cache_key, AttributeType: S }
       KeySchema:
@@ -71,17 +81,22 @@ Resources:
         AttributeName: expires_at
         Enabled: true
 
+  CollectorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/clear-air-window-collector
+      RetentionInDays: 14
+
   CollectorFunction:
     Type: AWS::Serverless::Function
+    DependsOn: CollectorLogGroup
     Properties:
       FunctionName: clear-air-window-collector
       CodeUri: ../backend/
       Handler: collector_handler.lambda_handler
-      Runtime: python3.13
+      Runtime: python3.12
       Timeout: 120
       MemorySize: 256
-      # No automatic retries: the next scheduled run is the retry, and every
-      # write is idempotent anyway.
       EventInvokeConfig:
         MaximumRetryAttempts: 0
       Environment:
@@ -96,7 +111,11 @@ Resources:
         - Version: "2012-10-17"
           Statement:
             - Effect: Allow
-              Action: [dynamodb:PutItem, dynamodb:Query]
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:BatchWriteItem
+                - dynamodb:UpdateItem
               Resource: [!GetAtt ReadingsTable.Arn, !GetAtt RunsTable.Arn]
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:PutItem]

@@ -240,7 +240,7 @@ def attach_last_known(failed_stations, deadline):
             return
 
 
-def compare_ground(ground_name, latitude, longitude, radius=25000):
+def compare_ground(ground_name, latitude, longitude, radius=25000,deadline_seconds=None):
     """
     Compare stations around a ground.
 
