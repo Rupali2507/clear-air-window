@@ -1,5 +1,5 @@
 import json
-
+from services.demo_scenario import demo_response
 from services.comparison_engine import compare_ground
 from services.http_client import CircuitOpenError, ProviderUnavailable
 from services.rate_limit import client_key, limiter
@@ -40,7 +40,8 @@ def lambda_handler(event, context):
             body = json.loads(body)
         elif body is None:
             body = event
-
+        if body.get("demo"):
+            return _response(200, demo_response())
         if "grounds" in body:
             # One multi-ground request makes up to one upstream comparison
             # per ground, so it spends one rate-limit token per ground.

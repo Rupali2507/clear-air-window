@@ -7,6 +7,7 @@ from services.comparison_engine import compare_ground
 from services.evidence import is_valid
 from services.hourly_profile import profile_for_station
 from services.http_client import ProviderUnavailable
+from services.decision import decide
 MAX_GROUNDS = 4
 TOTAL_BUDGET_SECONDS = float(os.getenv("MULTI_GROUND_BUDGET_SECONDS", "24"))
 MIN_GROUND_SECONDS = 4.0
@@ -183,8 +184,15 @@ def compare_grounds(grounds):
     ):
         raise last_unavailable        
 
+    try:
+        decision = decide(results)
+    except Exception as error:
+        print(f"[DECISION ERROR] {error}")
+        decision = None
+
     return {
         "grounds": results,
+        "decision": decision,
         "request": {
             "grounds_requested": len(grounds),
             "budget_seconds": TOTAL_BUDGET_SECONDS,

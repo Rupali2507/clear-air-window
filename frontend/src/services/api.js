@@ -34,3 +34,17 @@ export const compareGrounds = async (grounds) => {
     throw error;
   }
 };
+export const compareDemo = async () => {
+  try {
+    const response = await API.post(MULTI_PATH, { demo: true });
+    const data = response.data;
+
+    if (data?.body) {
+      return typeof data.body === "string" ? JSON.parse(data.body) : data.body;
+    }
+    return data;
+  } catch (error) {
+    console.error("API Error:", error);
+    throw error;
+  }
+};

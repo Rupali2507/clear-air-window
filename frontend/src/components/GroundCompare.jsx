@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 
-import { compareGrounds } from "../services/api";
+import { compareGrounds ,compareDemo} from "../services/api";
 
 const MAX_GROUNDS = 4;
 const NEAR_KM = 3;
@@ -356,7 +356,117 @@ function GroundResult({ ground }) {
     </div>
   );
 }
+const confidenceTone = {
+  High: "border-emerald-400/30 bg-emerald-400/10 text-emerald-300",
+  Medium: "border-yellow-400/30 bg-yellow-400/10 text-yellow-300",
+  Low: "border-red-400/30 bg-red-400/10 text-red-300",
+};
+const bandTone = {
+  good: "border-emerald-400/30 bg-emerald-400/10 text-emerald-300",
+  satisfactory: "border-lime-400/30 bg-lime-400/10 text-lime-300",
+  moderate: "border-yellow-400/30 bg-yellow-400/10 text-yellow-300",
+  poor: "border-orange-400/30 bg-orange-400/10 text-orange-300",
+  very_poor: "border-red-400/30 bg-red-400/10 text-red-300",
+  severe: "border-purple-400/30 bg-purple-400/10 text-purple-300",
+};
+function DecisionCard({ decision }) {
+  if (!decision) return null;
 
+  const rec = decision.recommended;
+  const ranking = (decision.ranking || []).filter((e) => e.usable);
+  const raise = ranking.find(
+    (e) => e.ground_name === rec?.ground_name
+  )?.would_raise_confidence;
+
+  return (
+    <div className="rounded-2xl border border-emerald-400/20 bg-[#171b24] p-6">
+      <p className="text-xs uppercase tracking-[0.2em] text-emerald-400">
+        {decision.status === "recommended"
+          ? "Recommendation"
+          : decision.status === "tentative"
+          ? "Tentative recommendation"
+          : "No recommendation"}
+      </p>
+
+      <h3 className="mt-2 text-2xl font-bold leading-snug">
+        {decision.headline}
+      </h3>
+
+      {rec && (
+        <span
+          className={`mt-3 inline-block rounded-full border px-3 py-1 text-xs font-semibold ${
+            confidenceTone[rec.confidence]
+          }`}
+        >
+          {rec.confidence} confidence
+        </span>
+      )}
+
+      {ranking.length > 0 && (
+        <ol className="mt-5 space-y-3">
+          {ranking.map((e) => (
+            <li
+              key={e.ground_name}
+              className="rounded-xl border border-white/10 bg-white/[0.03] p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold">
+                  {e.rank}. {e.ground_name}
+                </p>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-xs ${
+                    confidenceTone[e.confidence]
+                  }`}
+                >
+                  {e.confidence}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-gray-400">
+                {formatValue(e.current_value)} µg/m³ now ·{" "}
+                {formatValue(e.distance_km)} km, reported{" "}
+                {formatAge(e.age_minutes)} ago
+                {e.band && (
+                  <p className="mt-2 text-xs">
+                    <span
+                      className={`rounded-full border px-2 py-0.5 ${
+                        bandTone[e.band.key]
+                      }`}
+                    >
+                      {e.band.label}
+                    </span>
+                    <span className="ml-2 text-gray-400">{e.band.note}</span>
+                  </p>
+              )}
+                {e.station_name}, {formatValue(e.distance_km)} km, reported{" "}
+                {formatAge(e.age_minutes)} ago
+              </p>
+              <p className="mt-1 text-xs text-gray-500">
+                Evidence: {e.confidence_reasons.join("; ")}.
+              </p>
+              {e.note && (
+                <p className="mt-2 text-xs text-orange-300">{e.note}</p>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {raise?.length > 0 && (
+        <p className="mt-4 text-xs text-gray-400">
+          What would raise confidence: {raise.join("; ")}.
+        </p>
+      )}
+
+      <ul className="mt-4 space-y-1">
+        {(decision.caveats || []).map((c, i) => (
+          <li key={i} className="text-xs text-gray-500">
+            • {c}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 export default function GroundCompare() {
   const [grounds, setGrounds] = useState([]);
   const [radius, setRadius] = useState("10000");
@@ -412,6 +522,24 @@ export default function GroundCompare() {
       setLoading(false);
     }
   };
+  const handleDemo = async () => {
+    setLoading(true);
+    setError("");
+    setResult(null);
+
+    try {
+      setResult(await compareDemo());
+    } catch (err) {
+      setError(
+        err.response?.data?.error ||
+          err.response?.data?.detail ||
+          err.message ||
+          "Something went wrong. Please try again."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <section className="space-y-6">
@@ -422,6 +550,7 @@ export default function GroundCompare() {
           </div>
           <div>
             <h3 className="font-semibold">Compare grounds</h3>
+                     
             <p className="text-sm text-gray-400">
               Add up to {MAX_GROUNDS} grounds you could practise at. Each is
               checked against its own nearby stations.
@@ -497,6 +626,14 @@ export default function GroundCompare() {
               </>
             )}
           </button>
+           <button
+            type="button"
+            onClick={handleDemo}
+            disabled={loading}
+            className="rounded-xl border border-white/10 px-5 py-3 text-sm text-gray-300 transition hover:text-white disabled:opacity-50"
+          >
+            Load demo scenario
+          </button>
         </div>
 
         {grounds.length === 1 && (
@@ -518,13 +655,18 @@ export default function GroundCompare() {
 
       {result && (
         <>
-          <div className="flex items-center gap-2 text-sm text-emerald-400">
-            <CheckCircle2 size={16} />
-            Compared {result.grounds.length} ground
-            {result.grounds.length === 1 ? "" : "s"} in{" "}
-            {result.request?.elapsed_seconds}s
-          </div>
-
+                   {result.demo && (
+            <div className="rounded-xl border border-yellow-400/30 bg-yellow-400/10 p-4 text-sm text-yellow-200">
+              {result.notice}
+            </div>
+          )}
+                      {result.demo
+              ? "Demo scenario"
+              : `Compared ${result.grounds.length} ground${
+                  result.grounds.length === 1 ? "" : "s"
+                } in ${result.request?.elapsed_seconds}s`}
+          
+                    <DecisionCard decision={result.decision} />
           <div className="grid gap-5 lg:grid-cols-2">
             {result.grounds.map((ground, i) => (
               <GroundResult key={`${ground.ground_name}-${i}`} ground={ground} />

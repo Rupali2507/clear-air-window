@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from services.comparison_engine import compare_ground
 from services.ground_comparison import compare_grounds
-
+from services.demo_scenario import demo_response
 app = FastAPI(
     title="Clear Air Window API",
     description="Air quality comparison for outdoor practice grounds",
@@ -27,8 +27,28 @@ class GroundRequest(BaseModel):
     longitude: float = Field(..., ge=-180, le=180)
     radius: int = Field(default=25000, ge=1000, le=25000)
 
+
+
 class MultiGroundRequest(BaseModel):
-    grounds: list[GroundRequest] = Field(..., min_length=1, max_length=4)
+    grounds: list[GroundRequest] = Field(default_factory=list, max_length=4)
+    demo: bool = False
+
+
+@app.post("/compare-grounds")
+def compare_grounds_route(request: MultiGroundRequest):
+    if request.demo:
+        return demo_response()
+
+    if not request.grounds:
+        raise HTTPException(status_code=400, detail="Provide at least one ground")
+
+    try:
+        return compare_grounds([g.model_dump() for g in request.grounds])
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except Exception as error:
+        print("API error:", str(error))
+        raise HTTPException(status_code=500, detail="Internal server error")
 @app.get("/")
 def home():
     return {
@@ -57,13 +77,3 @@ def compare(request: GroundRequest):
             detail="Internal server error"
         )
 
-
-@app.post("/compare-grounds")
-def compare_grounds_route(request: MultiGroundRequest):
-    try:
-        return compare_grounds([g.model_dump() for g in request.grounds])
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error))
-    except Exception as error:
-        print("API error:", str(error))
-        raise HTTPException(status_code=500, detail="Internal server error")    

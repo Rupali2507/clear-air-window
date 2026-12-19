@@ -1,380 +1,419 @@
 # Clear Air Window 🌍
 
-**Find a better air window. Make informed outdoor decisions.**
+**Pick a practice ground and a time window during winter smog, and see exactly how much to trust the answer.**
 
-Clear Air Window is an evidence-based outdoor activity intelligence platform. It helps sports captains and activity organisers compare air-quality evidence around multiple grounds before deciding where to practise.
+Clear Air Window helps a campus cricket captain decide **where** and **when** to practise when the air is bad. It compares readings from nearby air-quality stations for several candidate grounds, shows **when each station last reported**, and returns one recommendation with an honest confidence label. It is built to handle the hard case: one ground has a station next door, another has only a distant reading from hours ago.
 
-Rather than displaying a single pollution number, the application discovers nearby monitoring stations, compares their readings, evaluates distance and observation freshness, explains which station is being used as evidence, and avoids inventing a “best time of day” when historical coverage is insufficient.
+🌐 **Live demo:** https://clear-air-window-9s94ib.amplify.app/
 
-> **AWS is the backbone of the production system.** AWS Amplify delivers the React frontend, Amazon API Gateway exposes the HTTPS API, AWS Lambda executes the Python backend, and Amazon DynamoDB provides the persistence layer for historical readings. OpenAQ is the external air-quality data provider.
 
-🌐 **Live application:** https://clear-air-window-9s94ib.amplify.app/  
-**Source repository:** https://github.com/Rupali2507/clear-air-window  
-**AWS Region:** `ap-southeast-2` (Asia Pacific — Sydney)
 
----
+![Decision card](docs/images/decision-card.png)
+![Demo scenario](docs/images/demo-scenario.png)
+![Single-ground view](docs/images/single-ground.png)
 
-## Contents
-
-- [Why Clear Air Window?](#why-clear-air-window)
-- [Product capabilities](#product-capabilities)
-- [AWS-first production architecture](#aws-first-production-architecture)
-- [Request lifecycle](#request-lifecycle)
-- [Evidence and decision methodology](#evidence-and-decision-methodology)
-- [Technology stack](#technology-stack)
-- [Repository structure](#repository-structure)
-- [Local development](#local-development)
-- [AWS deployment notes](#aws-deployment-notes)
-- [Historical data and scheduled collection](#historical-data-and-scheduled-collection)
-- [Reliability and failure handling](#reliability-and-failure-handling)
-- [Testing and production verification](#testing-and-production-verification)
-- [Security and cost considerations](#security-and-cost-considerations)
-- [Limitations and roadmap](#limitations-and-roadmap)
-- [Data source and disclaimer](#data-source-and-disclaimer)
 
 ---
 
-## Why Clear Air Window?
+## Table of contents
 
-Outdoor activities such as cricket practice and football training are affected by environmental conditions. Organisers may know that air pollution is a concern, but it is not always easy to answer practical questions:
-
-- Which monitoring stations are close enough to provide useful context?
-- How recent are their measurements?
-- If nearby stations disagree, which one provides stronger evidence?
-- Is there enough historical data to identify a recurring time-of-day pattern?
-- When the data is incomplete, can the application communicate uncertainty instead of guessing?
-
-Clear Air Window turns monitoring-station observations into transparent, location-specific evidence. It is a **decision-support tool**, not an official AQI service, medical product, or forecasting system.
-
-## Product capabilities
-
-### Single-ground comparison
-
-- Accepts a ground/location and a station-search radius.
-- Discovers nearby monitoring stations.
-- Compares up to the configured station limit (15 by default in the current design).
-- Retrieves pollutant observations from OpenAQ.
-- Calculates station-to-ground distance.
-- Evaluates observation age and evidence reliability.
-- Returns partial results when some stations fail instead of discarding all successful results.
-
-### Multi-ground comparison
-
-- Compares between one and four grounds in a single request.
-- Performs station discovery and comparison independently for each ground.
-- Shows how many stations were found and successfully compared.
-- Identifies an evidence station and also shows the nearest station, which may be different.
-- Explains when a nearer station was not selected as the strongest evidence.
-- Builds a historical PM2.5 time-of-day profile from stored readings when sufficient history exists.
-- Reports insufficient history rather than manufacturing a recommended practice window.
-
-### Evidence transparency
-
-- PM2.5 and PM10 are displayed as measured concentrations in `µg/m³`.
-- Freshness labels communicate how old an observation is.
-- Distance and freshness contribute to evidence-quality assessment.
-- Unavailable, stale, and incomplete evidence remains visible.
-- The nearest station is not automatically treated as the most reliable station.
+1. [The problem](#1-the-problem)
+2. [Features](#2-features)
+3. [How a recommendation is made](#3-how-a-recommendation-is-made)
+4. [Worked example](#4-worked-example)
+5. [Architecture](#5-architecture)
+6. [Data model](#6-data-model)
+7. [The collector](#7-the-collector)
+8. [Backend reliability](#8-backend-reliability)
+9. [API reference](#9-api-reference)
+10. [Project structure](#10-project-structure)
+11. [Local setup](#11-local-setup)
+12. [Testing](#12-testing)
+13. [Deployment](#13-deployment)
+14. [Cost and the AWS free tier](#14-cost-and-the-aws-free-tier)
+15. [Security](#15-security)
+16. [Troubleshooting](#16-troubleshooting)
+17. [Design decisions](#17-design-decisions)
+18. [Limitations](#18-limitations)
+19. [Roadmap](#19-roadmap)
+20. [Data source and disclaimer](#20-data-source-and-disclaimer)
 
 ---
 
-## AWS-first production architecture
+## 1. The problem
 
-AWS is the central production platform: it hosts the user interface, exposes the API, executes the backend, and stores application data. OpenAQ supplies external monitoring data; it does not host the application.
+> Help a campus cricket captain pick a time and ground for practice during a spell of winter smog. Compare nearby air-quality readings and show when each station last reported.
+>
+> **The hard part:** making a useful comparison when one ground has a station next door and another has only a distant reading from hours ago.
 
-### Production architecture diagram
+| Requirement | How this project handles it |
+|---|---|
+| Compare nearby readings | Each ground is checked against its own nearby stations (OpenAQ v3), for PM2.5 and PM10 |
+| Show when each station last reported | Every reading shows its age ("last reported 1 h 38 min ago"), with the exact timestamp on hover |
+| Pick a ground | Up to 4 candidate grounds are compared side by side |
+| Pick a time | A time-of-day pattern built from readings that a scheduled collector stores every 30 minutes |
+| Near station vs distant old reading | Evidence is graded by distance, age and available history. A lower number from weak evidence never beats solid evidence |
 
-The diagram distinguishes the deployed comparison request path from the separately implemented historical-collection path. Solid arrows show the primary live request flow. Dashed arrows represent optional or separately defined infrastructure that must be independently verified before being described as active.
+**Required stack:** EventBridge (collector schedule), Lambda (compare API and collector), DynamoDB (history, run log, cache), Amplify (frontend hosting). API Gateway fronts the compare Lambda.
 
-```mermaid
-flowchart TB
-    USER([User / Sports organiser])
+---
 
-    subgraph AWS["AWS Cloud — ap-southeast-2 (Sydney)"]
-        direction TB
+## 2. Features
 
-        subgraph FRONTEND["Frontend delivery"]
-            AMPLIFY["AWS Amplify Hosting<br/>React + Vite frontend"]
-        end
+- **Multi-ground comparison.** Add up to 4 grounds. Each gets its own station search, evidence station and time window.
+- **One recommendation with a confidence label.** "Best choice: *Ground A*, 2 pm to 4 pm. High confidence." When the evidence is weak the result is labelled *tentative*, not hidden.
+- **Evidence in plain language.** "Measured nearby: station 0.8 km away, last reported 25 min ago" versus "Estimated from a station 14 km away, last reported 8 h ago".
+- **Time-of-day windows.** The lowest-PM2.5 two-hour window inside practice hours (06:00 to 19:00 IST), from up to 14 days of stored readings.
+- **Practice guidance bands.** PM2.5 is shown against CPCB-style categories (Good to Severe), labelled as guidance, not AQI.
+- **Honest near-ties.** Grounds within 10% of each other are treated as equal, and the closer station wins.
+- **"Why not the lower number?" notes.** A ground that reads lower but rests on weak evidence is listed with an explanation.
+- **Demo mode.** A seeded scenario that always shows the near-fresh versus far-stale contrast, run through the real decision logic and clearly marked as demo data.
+- **Single-ground view.** Station table with sortable columns, reliability bars, an interactive map, older and inactive stations, and the practice-assessment panel.
+- **Resilient backend.** Request time budget with partial results, retries with backoff, circuit breaker, two-level cache, and per-client rate limiting.
+- **Historical collection.** EventBridge triggers a collector Lambda every 30 minutes; each run is logged with success and coverage metrics.
 
-        subgraph COMPUTE["API and serverless compute"]
-            APIGW["Amazon API Gateway<br/>HTTP API<br/>POST /compare<br/>POST /compare-grounds"]
-            LAMBDA["AWS Lambda<br/>clear-air-window-api<br/>Python 3.12"]
-            ENGINE["Comparison services<br/>discovery · parallel fetch<br/>distance · freshness · evidence"]
-            PROFILE["Historical profile service<br/>hour-of-day PM2.5 analysis"]
-        end
+---
 
-        subgraph STORAGE["Persistence"]
-            READINGS[("Amazon DynamoDB<br/>ClearAirReadings<br/>historical pollutant readings")]
-            LEGACY[("Amazon DynamoDB<br/>ClearAirObservations<br/>legacy table")]
-            CACHE[("Amazon DynamoDB<br/>ClearAirCache<br/>optional shared cache")]
-        end
+## 3. How a recommendation is made
 
-        subgraph COLLECTION["Separate historical collection path"]
-            EVENTBRIDGE["Amazon EventBridge<br/>scheduled trigger"]
-            COLLECTOR["AWS Lambda<br/>clear-air-window-collector"]
-            RUNS[("Amazon DynamoDB<br/>ClearAirCollectionRuns")]
-        end
+### 3.1 Evidence station
 
-        S3["Amazon S3<br/>Lambda deployment package"]
-    end
+For each ground the app finds stations within the chosen radius, fetches their latest PM2.5 and PM10 readings, and scores every station. The **evidence station** is the most reliable station that has a PM2.5 reading. The **nearest station** may be a different one, for example when the closest station has no PM2.5 data. The UI shows both when they differ, so the captain can see why.
 
-    OPENAQ["OpenAQ API v3<br/>external data provider"]
+### 3.2 Station reliability score (0 to 100)
 
-    USER --> AMPLIFY
-    AMPLIFY -->|"HTTPS request"| APIGW
-    APIGW -->|"Lambda integration"| LAMBDA
-    LAMBDA --> ENGINE
-    ENGINE <-->|"station discovery and latest readings"| OPENAQ
-    ENGINE -.->|"shared cache, when enabled"| CACHE
-    ENGINE --> LAMBDA
-    LAMBDA -->|"JSON response"| APIGW
-    APIGW --> AMPLIFY
+Used to order stations inside a ground (`services/intelligence.py`):
 
-    LAMBDA --> PROFILE
-    PROFILE -->|"query station history"| READINGS
+```
+confidence = 0.4 * distance_score + 0.4 * freshness_score + 0.2 * availability_score
 
-    S3 -.->|"deployment package"| LAMBDA
-
-    EVENTBRIDGE -.->|"scheduled invocation"| COLLECTOR
-    COLLECTOR -.->|"collect observations"| OPENAQ
-    COLLECTOR -.->|"persist readings"| READINGS
-    COLLECTOR -.->|"record collection outcome"| RUNS
-
-    LEGACY -.->|"legacy / compatibility resource"| LAMBDA
-
-    classDef aws fill:#fff3d6,stroke:#d97706,color:#402400,stroke-width:1.5px;
-    classDef compute fill:#ffe3bf,stroke:#c56a00,color:#402400,stroke-width:2px;
-    classDef data fill:#e2f1ff,stroke:#2878b8,color:#092d4a,stroke-width:1.5px;
-    classDef external fill:#e8f5e9,stroke:#39834a,color:#173d20,stroke-width:1.5px;
-    class AMPLIFY,APIGW,S3,EVENTBRIDGE aws;
-    class LAMBDA,ENGINE,PROFILE,COLLECTOR compute;
-    class READINGS,LEGACY,CACHE,RUNS data;
-    class OPENAQ external;
+distance_score     = max(0, 100 - 10 * distance_km)
+freshness_score    = fresh 100 | aging 75 | stale 40 | very_stale 10
+availability_score = 100 if a valid reading exists, else 0
 ```
 
-**Deployment-status note:** The comparison Lambda, API Gateway routes, Amplify frontend, and `ClearAirReadings` table have been verified in the production workflow. The collector and its supporting resources are defined in the repository's SAM template, but the scheduled EventBridge-to-collector path should be independently verified in AWS before treating it as an active production schedule. The shared cache is also conditional on its table, environment configuration, and IAM permissions being present.
+Labels: **High** ≥ 80, **Medium** ≥ 50, otherwise **Low**. The score is a heuristic, not a probability or an accuracy figure.
 
-### AWS services and responsibilities
+### 3.3 Freshness policy
 
-| AWS service | Responsibility | Project implementation |
+Government monitors publish hourly with a delay, so a reading is normally one to two hours old when it appears. The bands allow for that:
+
+| Age of reading | Status | Treatment |
 |---|---|---|
-| **AWS Amplify Hosting** | Frontend hosting and delivery | Hosts the React + Vite application and is connected to the GitHub repository. |
-| **Amazon API Gateway (HTTP API)** | Public backend entry point | Exposes HTTPS routes and forwards requests to Lambda. |
-| **AWS Lambda** | Serverless backend execution | Runs `clear-air-window-api` using Python 3.12. Single-ground and multi-ground logic share this function. |
-| **Amazon DynamoDB — ClearAirReadings** | Historical observation storage | Uses `station_id` as the partition key and `sk` as the sort key. |
-| **Amazon DynamoDB — ClearAirObservations** | Existing/legacy storage | Retained as an existing project resource; not the target of the new hourly-profile query path. |
-| **Amazon S3** | Deployment artifact storage | Stores the Lambda ZIP package used for code deployment. |
-| **Amazon EventBridge + collector Lambda** | Scheduled collection | Defined in the infrastructure implementation as a separate historical collection path; verify live activation independently. |
+| up to 75 min | Fresh | ranked as current |
+| up to 150 min | Aging | ranked as current |
+| up to 360 min | Stale | shown, not ranked as current |
+| over 360 min | Very stale | shown, not ranked as current |
+| no reading for 24 h | Inactive | listed separately |
 
-### Production endpoints and resources
+These are heuristic bands, not an official standard. The thresholds are returned with every response so the UI never drifts from the backend.
 
-| Resource | Value |
-|---|---|
-| Frontend | https://clear-air-window-9s94ib.amplify.app/ |
-| API Gateway base URL | `https://9fst28sxh0.execute-api.ap-southeast-2.amazonaws.com` |
-| Single-ground route | `POST /compare` |
-| Multi-ground route | `POST /compare-grounds` |
-| API Lambda | `clear-air-window-api` |
-| AWS region | `ap-southeast-2` |
+### 3.4 Decision confidence
 
-The multi-ground request can also be handled by the `/compare` path when the request body contains the supported `grounds` payload. The deployed API Gateway has a dedicated `POST /compare-grounds` route attached to the same Lambda integration.
+For each ground, the decision layer (`services/decision.py`) awards points from three checks:
 
-### Why AWS is central to this architecture
+| Check | 2 points | 1 point | 0 points |
+|---|---|---|---|
+| Distance to the evidence station | up to 3 km | up to 10 km | beyond 10 km |
+| Age of the reading | up to 150 min | up to 360 min | older |
+| Stored history | a usable time-of-day pattern | | not enough history |
 
-1. **Managed frontend delivery:** Amplify serves the frontend without a self-managed web server.
-2. **Managed API entry point:** API Gateway provides the HTTPS endpoint and route-to-integration mapping.
-3. **Serverless execution:** Lambda runs backend logic on demand instead of requiring an always-on application server.
-4. **Purpose-built persistence:** DynamoDB supports station-partitioned historical reads and observation storage.
-5. **Independent service boundaries:** Frontend hosting, API routing, compute, and persistence are separate components.
-6. **Deployment artifact workflow:** The Lambda package is staged in S3 and then deployed to the existing Lambda function.
+**High** needs 5 or more points, **Medium** 3 or more, otherwise **Low**. Every ground also lists the reasons behind its label and what would raise it ("a fresher reading", "more stored history").
 
----
+### 3.5 Ranking and the final answer
 
-## Request lifecycle
+1. The value used for ranking is the ground's best-window typical value (75th percentile) when **every** compared ground has a usable time-of-day pattern; otherwise it is the current reading.
+2. The value is adjusted for trust: ×1.0 for High, ×1.15 for Medium, ×1.4 for Low confidence.
+3. Grounds with **Low** confidence are never recommended over grounds with High or Medium confidence, even when they read lower. They are listed last with an explanatory note.
+4. Among the remaining grounds, anything within **10%** of the best adjusted value is treated as tied, and the ground with the **closer station** wins. The headline says so.
+5. If every ground has Low confidence, the status is **tentative** and the headline says the evidence is weak.
+6. If no ground has a usable PM2.5 reading, the status is **no evidence** and nothing is recommended.
 
-### Single-ground request
+### 3.6 Time-of-day window
 
-1. The user selects a ground and search radius in the React interface.
-2. The frontend sends a JSON request to API Gateway.
-3. API Gateway invokes `clear-air-window-api`.
-4. Lambda validates the request and applies backend request controls.
-5. The comparison engine discovers nearby OpenAQ stations, using cache when available.
-6. The engine selects candidate stations within its configured comparison limit.
-7. Station measurements are fetched concurrently with bounded timeouts and retry behaviour.
-8. The backend evaluates pollutant values, timestamps, distance, freshness, and evidence reliability.
-9. Lambda returns JSON through API Gateway.
-10. The frontend renders station-level details, warnings, and the comparison summary.
+`services/hourly_profile.py` builds the pattern from stored readings:
 
-### Multi-ground request
+1. Query the last 14 days of PM2.5 readings for a station.
+2. Convert timestamps to **Asia/Kolkata** local time and bucket by hour of day.
+3. Average readings within each (hour, calendar day) first, so a day with extra readings does not outweigh the others.
+4. For each hour, take the **median** and **75th percentile** across days.
+5. An hour counts only if it has at least **5 distinct days** of data; the station needs at least **3 days** overall.
+6. Slide a **2-hour** window across 06:00 to 19:00 and rank windows by median. The best window and a non-overlapping runner-up are returned.
 
-1. The user adds up to four grounds.
-2. The frontend sends the grounds in one request.
-3. API Gateway forwards the request to the same Lambda function.
-4. Lambda recognises the `grounds` payload and invokes the multi-ground comparison service.
-5. Each ground is validated and compared independently within the request budget.
-6. The service selects candidate evidence stations and requests stored hourly PM2.5 profiles.
-7. Each ground receives its own result, including station coverage and historical-profile status.
-8. The frontend renders a separate result card for each ground.
+This describes **past patterns, not a forecast**. Profiles are cached for one hour (memory plus the shared DynamoDB cache) and computed only for the top three most reliable PM2.5 stations of each ground, which keeps reads inside the free-tier capacity.
 
-### Historical profile request
+### 3.7 Practice guidance bands
 
-The profile service queries `ClearAirReadings` for a station and pollutant over a requested time range. It groups observations by local hour in the `Asia/Kolkata` timezone, averages readings within each day, and uses the resulting per-day values to calculate hourly medians and percentiles. A best window is returned only when the configured history requirements are met.
+`services/guidance.py` maps PM2.5 (µg/m³) to CPCB-style categories:
+
+| PM2.5 | Band | Guidance shown |
+|---|---|---|
+| ≤ 30 | Good | Low concern for outdoor practice |
+| ≤ 60 | Satisfactory | Low concern; sensitive players may notice minor effects |
+| ≤ 90 | Moderate | Consider lighter sessions; players with breathing problems should take care |
+| ≤ 120 | Poor | Consider shortening practice or moving it indoors |
+| ≤ 250 | Very poor | Avoid strenuous outdoor practice |
+| > 250 | Severe | Avoid outdoor practice |
+
+CPCB defines its categories for 24-hour averages, so applying them to a single hourly reading is a rough guide. They are labelled "practice guidance", never AQI or "safe". Verify the breakpoints against the official CPCB source before relying on them; they live in one file.
 
 ---
 
-## Evidence and decision methodology
+## 4. Worked example
 
-### Evidence factors
+The seeded demo scenario (`{"demo": true}`) runs through the real logic. All values are fixed demo data.
 
-| Factor | Meaning |
-|---|---|
-| Distance | How far the monitoring station is from the selected ground. |
-| Freshness | How long ago the pollutant observation was reported. |
-| Pollutant availability | Whether a valid pollutant reading is available for assessment. |
+| Ground | Evidence station | Reading | Age | Best window (p75) | Points | Confidence | Adjusted value |
+|---|---|---|---|---|---|---|---|
+| NIT Patna Cricket Ground | 0.8 km | 78 µg/m³ | 25 min | 2 pm to 4 pm (62) | 2 + 2 + 2 = 6 | High | 62 × 1.0 = 62 |
+| Gandhi Maidan | 4.2 km | 91 µg/m³ | 3 h 20 min | 3 pm to 5 pm (85) | 1 + 1 + 2 = 4 | Medium | 85 × 1.15 = 97.75 |
+| Danapur Cantonment Ground | 14 km (closest station has no PM2.5) | 41 µg/m³ | 8 h | 1 pm to 3 pm (38) | 0 + 0 + 2 = 2 | Low | 38 × 1.4 = 53.2 |
 
-The current heuristic weighting documented in the project is:
+- Danapur has the **lowest number**, but its only usable reading comes from a distant station and is 8 hours old.
+- Because Low-confidence grounds never compete with High or Medium ones, the result is **"Best choice: NIT Patna Cricket Ground, 2 pm to 4 pm. High confidence."**
+- Danapur is ranked third and carries a note that it reads lower but the evidence is weak.
 
-| Factor | Weight |
-|---|---:|
-| Distance | 40% |
-| Data freshness | 40% |
-| PM2.5 availability | 20% |
-
-These weights are a product heuristic, not a scientifically calibrated probability or official standard.
-
-### Observation freshness
-
-| Observation age | Classification |
-|---|---|
-| Up to 30 minutes | Fresh |
-| Up to 60 minutes | Aging |
-| Up to 180 minutes | Stale |
-| Above 180 minutes | Very stale |
-
-The interface should show the reported age alongside the category, rather than relying on a colour or label alone.
-
-### Station selection versus evidence selection
-
-The closest station and the strongest evidence station can be different. Distance is only one input. The application evaluates available observations and their freshness/reliability before selecting an evidence station, and exposes the distinction in the results.
-
-### Historical time-of-day analysis
-
-The hourly-profile implementation:
-
-- Queries up to 14 days of PM2.5 history by default.
-- Converts timestamps to India local time (`Asia/Kolkata`).
-- Averages readings within each hour for each date so a day with more readings does not dominate.
-- Uses per-hour median and 75th-percentile summaries.
-- Requires at least three distinct days overall before attempting to identify a best window.
-- Requires at least five distinct days for every hour in a candidate window.
-- Returns `insufficient_history` when those requirements are not met.
-
-The UI may show “not enough stored history yet.” This is an intentional evidence safeguard, not a failed comparison.
-
-### Scientific and product guardrails
-
-- PM2.5 and PM10 are raw pollutant concentrations in `µg/m³`; they are **not AQI**.
-- A nearby station is a proxy for the ground's surroundings, not a direct measurement at the ground.
-- A lower PM2.5 value does not by itself prove that a ground is safe.
-- A freshness label describes observation age, not health risk.
-- The reliability score is heuristic and is not a calibrated probability.
-- Missing observations are not fabricated, interpolated, or silently treated as zero.
-- The product does not currently forecast future air quality.
-- The product does not issue medical advice or guarantee outdoor safety.
+This is exactly the situation in the problem statement.
 
 ---
 
-## Technology stack
+## 5. Architecture
 
-| Layer | Technology |
+```
+                         USER
+                           |
+                           v
+                React + Vite (AWS Amplify)
+                           |
+                           v
+                  Amazon API Gateway
+                           |
+                           v
+                 Lambda: compare API  <------------------+
+                           |                              |
+        +------------------+--------------+               |
+        |                  |              |               |
+        v                  v              v               |
+    OpenAQ v3       DynamoDB cache    DynamoDB readings   |
+  (stations, data)  (ClearAirCache)  (ClearAirReadings)   |
+                                          ^               |
+                                          |               |
+              EventBridge (every 30 min) --> Lambda: collector
+                                          |
+                                          v
+                              DynamoDB run log (ClearAirCollectionRuns)
+```
+
+| AWS service | Responsibility |
 |---|---|
-| Frontend | React, Vite |
-| Styling | Tailwind CSS v4 |
-| HTTP client | Axios |
-| Maps/location UI | Leaflet, React Leaflet |
-| Charts | Recharts |
-| Local backend API | Python, FastAPI, Uvicorn |
-| Production backend | Python 3.12 on AWS Lambda |
-| External data provider | OpenAQ API v3 |
-| API routing | Amazon API Gateway HTTP API |
-| Frontend hosting | AWS Amplify |
-| Database | Amazon DynamoDB |
-| Deployment artifact storage | Amazon S3 |
-| Infrastructure definition | AWS SAM / CloudFormation template |
-| Tests | pytest, moto (DynamoDB mocks) |
-| Version control | Git, GitHub |
+| Amplify | Hosts the React frontend and rebuilds it from GitHub |
+| API Gateway | Public HTTP endpoint for the compare API |
+| Lambda: compare | Station discovery, readings, scoring, time windows, decision |
+| EventBridge | Triggers the collector every 30 minutes |
+| Lambda: collector | Fetches the latest readings for configured locations and stores them |
+| DynamoDB | Readings history, collection-run log and shared cache, all with TTL |
+
+**Request flow (multi-ground):** the handler checks the rate limit, validates the grounds, then compares each one in turn under a shared time budget. For each ground it discovers stations, fetches readings in parallel, scores them, attaches time windows for the top stations, and finally calls the decision layer.
 
 ---
 
-## Repository structure
+## 6. Data model
 
-```text
+All tables use on-demand-free provisioned capacity (see [section 14](#14-cost-and-the-aws-free-tier)) and TTL.
+
+### `ClearAirReadings`: one item per pollutant observation
+
+| Attribute | Type | Notes |
+|---|---|---|
+| `station_id` | S, partition key | OpenAQ location id |
+| `sk` | S, sort key | `<pollutant>#<observed_at>`, e.g. `pm25#2026-12-19T07:15:00Z` |
+| `value` | N | concentration |
+| `unit` | S | `µg/m³` |
+| `observed_at` | S | when the station measured it (UTC) |
+| `collected_at` | S | when the collector stored it |
+| `lag_minutes` | N | `collected_at − observed_at` |
+| `pollutant` | S | `pm25` or `pm10` |
+| `station_name`, `source`, `collected_by` | S | metadata |
+| `expires_at` | N | TTL (epoch seconds); default retention 365 days |
+
+The sort key lets one `Query` fetch a station's readings for a pollutant and time range with `begins_with` or `between`. Writes are idempotent: a reading that already exists is counted as a duplicate, not rewritten.
+
+### `ClearAirCollectionRuns`: one item per collector run
+
+Partition key `job`, sort key `started_at`, plus status, stations attempted, succeeded, failed, readings new, duplicate and rejected, error list, and TTL.
+
+### `ClearAirCache`: shared cache
+
+Partition key `cache_key`. Stores a JSON `payload`, `stored_at`, `fresh_until` and an `expires_at` that includes a stale grace period, so an expired entry can still be served, clearly labelled, if the data source is down. Used for station lists, sensor metadata and time-of-day profiles.
+
+---
+
+## 7. The collector
+
+`collector_handler.py` runs on an EventBridge schedule (default `rate(30 minutes)`):
+
+1. Reads `COLLECTION_LOCATIONS`, a JSON list such as `[{"name":"Patna","latitude":25.5941,"longitude":85.1376,"radius":25000}]`.
+2. Discovers stations around each location and fetches their latest PM2.5 and PM10 readings.
+3. Validates each reading (value, unit, timestamp) and stores the valid ones; rejected readings are counted, never altered.
+4. Writes a run record with success and coverage numbers, and **fails the invocation** if discovery fails, so a broken key or outage is visible in the Lambda metrics.
+
+Government monitors publish hourly, so a 30-minute schedule catches each value soon after it appears; duplicates are skipped. Automatic Lambda retries are disabled because the next scheduled run is the retry and writes are idempotent.
+
+Inspect it from the command line:
+
+```bash
+python history_cli.py runs --hours 168                          # run success rate
+python history_cli.py coverage --station <id> --hours 168       # observations vs expected
+python history_cli.py history  --station <id> --pollutant pm25 --hours 24
+```
+
+**Important:** history only exists for stations near locations listed in `COLLECTION_LOCATIONS`. A ground outside those areas will show "not enough stored history" for its time-of-day pattern.
+
+---
+
+## 8. Backend reliability
+
+| Concern | Mechanism |
+|---|---|
+| Slow data source | Per-request deadline (default 20 s per ground; 24 s total for multi-ground) with partial results; each ground gets an equal share of the remaining time and is skipped if less than 4 s remain |
+| Parallel fetches | Thread pool (default 5 workers) per ground; stragglers are abandoned at the deadline |
+| Transient failures | Retries with backoff in the HTTP client |
+| Upstream outage | Circuit breaker; if every ground fails because the source is unavailable, the API returns `503` with `Retry-After` |
+| Repeated lookups | Two-level cache: Lambda memory, then shared DynamoDB cache, then upstream; stale entries are served and labelled when the upstream is down |
+| Abuse and quota | Per-client token bucket; a multi-ground request spends one token per ground (up to 4) |
+| One bad ground | Failures are isolated per ground and reported as `error` or `skipped` entries |
+| Last-known values | For stations that cannot be fetched, the last **stored** observation is attached, labelled as old, and never used in rankings |
+
+---
+
+## 9. API reference
+
+One Lambda handler serves three request shapes. Send `POST` with a JSON body.
+
+### Single ground
+
+```json
+{ "ground_name": "NIT Patna", "latitude": 25.62, "longitude": 85.17, "radius": 10000 }
+```
+
+`radius` is in metres (1,000 to 50,000). The response includes `pollution_ranking`, `older_pm25_readings`, `reliability_ranking`, `failed_stations`, `inactive_stations`, `freshness_policy`, `practice_decision`, `data_coverage` and request metadata.
+
+### Multiple grounds
+
+```json
+{
+  "grounds": [
+    { "ground_name": "A", "latitude": 25.62, "longitude": 85.17, "radius": 10000 },
+    { "ground_name": "B", "latitude": 25.63, "longitude": 85.04, "radius": 10000 }
+  ]
+}
+```
+
+Abbreviated response:
+
+```json
+{
+  "grounds": [
+    {
+      "ground_name": "A",
+      "status": "complete",
+      "stations_found": 5,
+      "stations_compared": 5,
+      "nearest_station": { "station_name": "...", "distance_km": 0.8 },
+      "evidence_station": {
+        "station_name": "...",
+        "distance_km": 0.8,
+        "age_minutes": 25,
+        "freshness": "fresh",
+        "pm25": { "value": 78.0, "unit": "µg/m³", "observed_at": "..." },
+        "window": { "status": "ok", "days_of_history": 9,
+                    "best_window": { "start_hour": 14, "end_hour": 16, "median": 55.0, "p75": 62.0 } }
+      },
+      "stations": [ ... ],
+      "failed_stations": [],
+      "inactive_stations": []
+    }
+  ],
+  "decision": {
+    "status": "recommended",
+    "headline": "Best choice: A, 2 pm to 4 pm. High confidence.",
+    "recommended": { "ground_name": "A", "confidence": "High", "window": { ... }, "band": { ... } },
+    "ranking": [ ... ],
+    "basis": "typical_window",
+    "tied_with": [],
+    "caveats": [ ... ]
+  },
+  "request": { "grounds_requested": 2, "budget_seconds": 24, "elapsed_seconds": 8.4 }
+}
+```
+
+`decision.status` is `recommended`, `tentative` or `no_evidence`. `decision.basis` is `typical_window` or `current_reading`.
+
+### Demo scenario
+
+```json
+{ "demo": true }
+```
+
+Returns the seeded scenario from [section 4](#4-worked-example) with `"demo": true` and a notice, and runs through the real decision logic.
+
+### Status codes
+
+| Code | Meaning |
+|---|---|
+| 200 | Success (a multi-ground response may contain `error` or `skipped` grounds) |
+| 400 | Invalid input, with an error message |
+| 429 | Rate limited; `Retry-After` header and `retry_after_seconds` |
+| 503 | Data source unavailable; `Retry-After` header |
+| 500 | Internal error |
+
+Locally (FastAPI) the routes are `POST /compare` and `POST /compare-grounds`. All Lambda responses include CORS headers.
+
+---
+
+## 10. Project structure
+
+```
 clear-air-window/
 ├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   └── GroundCompare.jsx
-│   │   ├── services/
-│   │   │   └── api.js
-│   │   ├── App.jsx
-│   │   ├── main.jsx
-│   │   └── index.css
-│   ├── package.json
-│   └── .env                 # local only; do not commit
-│
+│   └── src/
+│       ├── App.jsx                     # single-ground view and mode toggle
+│       ├── components/
+│       │   ├── GroundCompare.jsx       # multi-ground UI, decision card, demo button
+│       │   └── StationMap.jsx
+│       └── services/api.js
 ├── backend/
+│   ├── main.py                         # FastAPI app (local)
+│   ├── lambda_function.py              # compare API handler (single, multi, demo)
+│   ├── collector_handler.py            # scheduled collector (EventBridge)
+│   ├── history_cli.py                  # inspect stored history
 │   ├── services/
-│   │   ├── providers/       # provider abstraction and OpenAQ adapter
-│   │   ├── cache.py
-│   │   ├── comparison_engine.py
-│   │   ├── ground_comparison.py
-│   │   ├── hourly_profile.py
-│   │   ├── http_client.py
-│   │   ├── rate_limit.py
-│   │   ├── evidence.py
-│   │   ├── observation_store.py
-│   │   ├── collector.py
-│   │   └── coverage.py
-│   ├── tests/
-│   ├── lambda_function.py   # production comparison handler
-│   ├── collector_handler.py # separate collector handler
-│   ├── main.py              # local FastAPI application
-│   ├── history_cli.py
-│   ├── requirements.txt
-│   └── .env                 # local only; do not commit
-│
-├── infra/
-│   └── phase2-template.yaml
-├── docs/
-│   ├── phase2-decisions.md
-│   └── phase3-decisions.md
-├── samconfig.toml
+│   │   ├── comparison_engine.py        # one ground: stations, readings, rankings
+│   │   ├── ground_comparison.py        # several grounds under one time budget
+│   │   ├── hourly_profile.py           # hour-of-day profile and best window
+│   │   ├── decision.py                 # confidence, ranking, recommendation
+│   │   ├── guidance.py                 # PM2.5 practice guidance bands
+│   │   ├── demo_scenario.py            # seeded demo data through the real logic
+│   │   ├── intelligence.py             # distance, freshness policy, reliability
+│   │   ├── evidence.py                 # per-pollutant validation and states
+│   │   ├── practice_decision.py        # single-ground evidence assessment
+│   │   ├── observation_store.py        # readings history store
+│   │   ├── collector.py, coverage.py
+│   │   ├── http_client.py, cache.py, rate_limit.py
+│   │   └── providers/                  # data-source adapter (OpenAQ)
+│   └── tests/
+├── infra/phase2-template.yaml          # tables, TTL, collector, schedule (AWS SAM)
+├── docs/                               # design decision notes
 └── README.md
 ```
 
-This is a high-level tree of the main application and infrastructure files; individual tests and supporting modules may evolve.
-
 ---
 
-## Local development
+## 11. Local setup
 
-### Prerequisites
+**Prerequisites:** Python 3.12, Node.js and npm, an [OpenAQ](https://openaq.org) API key, and AWS credentials with access to the `ClearAir*` tables if you want stored history locally.
 
-- Python 3.12 recommended.
-- Node.js and npm.
-- Git.
-- An OpenAQ API key.
-- AWS credentials with required DynamoDB permissions if testing AWS-backed features locally.
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/Rupali2507/clear-air-window.git
-cd clear-air-window
-```
-
-### 2. Set up the backend
+### Backend
 
 ```bash
 cd backend
@@ -383,27 +422,20 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Create `backend/.env`:
+Create `backend/.env` (never commit it):
 
-```env
+```
 OPENAQ_API_KEY=your_openaq_api_key
 READINGS_TABLE=ClearAirReadings
 RUNS_TABLE=ClearAirCollectionRuns
+SHARED_CACHE_TABLE=ClearAirCache
 ```
-
-Do not put a real API key in source control, screenshots, terminal transcripts, or issue reports. Keep the key private and ensure the local backend process loads the intended environment file.
-
-Start the local API:
 
 ```bash
-uvicorn main:app --reload
+uvicorn main:app --reload        # http://127.0.0.1:8000
 ```
 
-Local backend: `http://127.0.0.1:8000`
-
-### 3. Set up the frontend
-
-Open a second terminal:
+### Frontend
 
 ```bash
 cd frontend
@@ -412,219 +444,178 @@ npm install
 
 Create `frontend/.env`:
 
-```env
+```
 VITE_API_BASE_URL=http://127.0.0.1:8000
 ```
-
-Start Vite:
 
 ```bash
 npm run dev
 ```
 
-Open the local URL printed by Vite (usually `http://localhost:5173`).
+### Backend configuration reference
 
-### 4. Frontend API configuration
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPENAQ_API_KEY` | none | OpenAQ API key |
+| `READINGS_TABLE` | `ClearAirReadings` | readings history |
+| `RUNS_TABLE` | `ClearAirCollectionRuns` | collector run log |
+| `SHARED_CACHE_TABLE` | `ClearAirCache` | shared cache (empty string disables it) |
+| `COLLECTION_LOCATIONS` | Patna, 25 km | locations the collector gathers |
+| `RETENTION_DAYS` | 365 | how long readings are kept |
+| `MAX_WORKERS` | 5 | parallel station fetches per ground |
+| `REQUEST_DEADLINE_SECONDS` | 20 | time budget for one ground |
+| `MULTI_GROUND_BUDGET_SECONDS` | 24 | total budget for a multi-ground request |
+| `LAST_KNOWN_FALLBACK` | true | attach last stored value for failed stations |
+| `PERSIST_IN_REQUEST` | false | write in the request path (the collector normally owns history) |
 
-The frontend reads its API base URL from `VITE_API_BASE_URL`. The multi-ground path can be overridden using `VITE_MULTI_GROUND_PATH`; otherwise the frontend defaults to `/compare-grounds`.
+### Frontend configuration reference
 
-For the deployed frontend, configure the API base URL in the Amplify app's environment variables:
+| Variable | Purpose |
+|---|---|
+| `VITE_API_BASE_URL` | base URL of the backend |
+| `VITE_MULTI_GROUND_PATH` | route used for multi-ground requests (`/compare-grounds` locally, `/compare` on the deployed API) |
 
-```env
-VITE_API_BASE_URL=https://9fst28sxh0.execute-api.ap-southeast-2.amazonaws.com
+---
+
+## 12. Testing
+
+```bash
+cd backend
+pip install -r requirements-dev.txt     # includes moto for mocked DynamoDB
+python -m pytest tests -q
 ```
 
-If the frontend is configured to use the `/compare` route for multi-ground requests:
+The suite covers, among other things:
 
-```env
+- time-of-day profiles: a midday dip is found, sparse hours are skipped, hours are bucketed in local time;
+- multi-ground comparison: input validation, budget exhaustion, one failing ground not breaking the rest;
+- the decision layer: near-fresh beats far-stale **even when the far reading is lower**, tentative results, no-evidence results, near-ties, determinism, and age bands matching the shared freshness policy;
+- guidance bands at their boundaries;
+- the handler: routing, per-ground rate-limit tokens, 400, 429 and 503 mapping, CORS headers;
+- the demo scenario: the recommended ground, the flagged low-evidence ground, and the nearest station without PM2.5 not being the evidence station;
+- the collector, history store and coverage calculations.
+
+---
+
+## 13. Deployment
+
+### 13.1 Collector, tables and schedule (AWS SAM)
+
+```bash
+sam build --template-file infra/phase2-template.yaml
+sam deploy --template-file infra/phase2-template.yaml --guided --region ap-southeast-2
+```
+
+- Use credentials that can create CloudFormation stacks, Lambda functions, IAM roles, DynamoDB tables and EventBridge rules. A temporary admin user that you delete afterwards is a safe pattern.
+- The OpenAQ key is a `NoEcho` template parameter. After deploying, confirm the function's `OPENAQ_API_KEY` has the right length (OpenAQ keys are 64 characters); a blank or malformed value shows up as `HTTP 401` in the collector logs.
+- `CollectionLocations` controls which areas are collected. Set it to cover the grounds you compare.
+- Check the build folder before deploying: `.venv` and `.env` must not be inside the package.
+- Run one collection manually to verify, then confirm the EventBridge rule is enabled:
+
+```bash
+aws lambda invoke --function-name clear-air-window-collector --region ap-southeast-2 /tmp/out.json && cat /tmp/out.json
+```
+
+### 13.2 Compare API (Lambda)
+
+1. Build a zip containing `lambda_function.py`, the `services/` folder and the third-party dependencies (not `boto3`, which Lambda provides; not `fastapi` or `uvicorn`, which only `main.py` uses). Build dependencies for the Lambda's platform (`x86_64` or `arm64`).
+2. Upload the zip (directly or through S3) and set the handler to `lambda_function.lambda_handler`.
+3. Set the **timeout to 30 seconds or more**.
+4. Environment variables: `OPENAQ_API_KEY`, `READINGS_TABLE=ClearAirReadings`, `SHARED_CACHE_TABLE=ClearAirCache`.
+5. The function role needs `dynamodb:Query` on `ClearAirReadings`, and `dynamodb:GetItem` plus `dynamodb:PutItem` on `ClearAirCache`.
+6. Set CloudWatch log retention (for example two weeks).
+
+### 13.3 Frontend (Amplify)
+
+Connect the GitHub repository and set:
+
+```
+VITE_API_BASE_URL=https://<your-api-id>.execute-api.ap-southeast-2.amazonaws.com
 VITE_MULTI_GROUND_PATH=/compare
 ```
 
-If it uses the dedicated API Gateway route:
-
-```env
-VITE_MULTI_GROUND_PATH=/compare-grounds
-```
-
-After changing Amplify environment variables, trigger or rerun the frontend build because Vite variables are embedded in the generated static assets. The frontend path and API Gateway route must agree.
+Pushes to the main branch trigger a rebuild.
 
 ---
 
-## AWS deployment notes
+## 14. Cost and the AWS free tier
 
-### Production comparison Lambda
+The project is designed to stay inside the AWS free tier, but free-tier terms differ by account type and can change, so check your own Free Tier page.
 
-The production comparison function is:
-
-- Function: `clear-air-window-api`
-- Runtime: Python 3.12
-- Handler: `lambda_function.lambda_handler`
-- Region: `ap-southeast-2`
-- Integration: API Gateway HTTP API
-
-The Lambda package was built from backend code and its dependencies, uploaded to an S3 deployment bucket, and applied to the existing Lambda function. The function update was checked with `get-function-configuration` and reported `State=Active` and `LastUpdateStatus=Successful`.
-
-### API Gateway route setup
-
-The deployed HTTP API uses the existing API Gateway API and Lambda integration. During multi-ground deployment verification, the frontend initially returned HTTP 404 with a browser CORS error because API Gateway did not have a `POST /compare-grounds` route.
-
-The route was created and attached to the existing `clear-air-window-api` Lambda integration. Auto-deploy was enabled on the existing stage, so the route change was published without creating a new stage. The deployed multi-ground comparison subsequently worked.
-
-**Operational lesson:** A Lambda handler can contain the route's logic while API Gateway still returns 404 if the corresponding API Gateway route is absent.
-
-### Safe deployment verification
-
-Use filtered CLI output. Avoid printing Lambda environment variables because they may contain secrets.
-
-```bash
-aws lambda get-function-configuration \
-  --function-name clear-air-window-api \
-  --region ap-southeast-2 \
-  --query '{State:State,LastUpdateStatus:LastUpdateStatus,LastModified:LastModified}'
-```
-
-Expected successful state:
-
-```json
-{
-  "State": "Active",
-  "LastUpdateStatus": "Successful"
-}
-```
-
-The AWS CLI identity used for deployment may not have permission to inspect API Gateway routes. In that case, use the AWS Console rather than broadening IAM permissions unnecessarily.
+- **DynamoDB:** the three tables use **provisioned** capacity on the Standard table class: readings 5 RCU / 10 WCU, runs 2 / 2, cache 5 / 5. The total (12 RCU, 17 WCU) stays under the 25 / 25 always-free allowance, which is shared across all tables and indexes in a region. On-demand billing is **not** covered by that allowance, so avoid it. Point-in-time recovery and on-demand backups are off.
+- **Lambda:** about 1,440 collector invocations a month, far below the monthly free request allowance.
+- **Reads stay small on purpose:** time-of-day profiles are cached for an hour and computed for only a few stations per ground, so reads fit within 5 RCU.
+- **Retention:** TTL on every table, and 14-day log retention on the collector.
+- **Safety nets:** a $1 monthly AWS Budget with an email alert, and Free Tier usage alerts in Billing preferences.
 
 ---
 
-## Historical data and scheduled collection
+## 15. Security
 
-The historical data model is designed around one immutable item per pollutant observation.
-
-### DynamoDB reading model
-
-| Attribute | Meaning |
-|---|---|
-| Partition key `station_id` | Monitoring station identifier |
-| Sort key `sk` | Pollutant and UTC timestamp, e.g. `pm25#2026-12-19T06:30:00Z` |
-| `value` | Raw pollutant concentration |
-| `unit` | Original unit |
-| `observed_at` | Timestamp reported for this pollutant |
-| `collected_at` | Time the application collected the observation |
-| `source` | Data provider |
-| `expires_at` | DynamoDB TTL timestamp |
-
-A separate timestamp for each pollutant avoids overwriting one pollutant's observation when another pollutant reports at a different time. Queries are designed around partition-key and sort-key access rather than table scans.
-
-### Collector implementation
-
-The repository includes a separate `collector_handler.lambda_handler` and `services/collector.py`. The SAM template in `infra/phase2-template.yaml` defines:
-
-- `ClearAirReadings` for pollutant observations.
-- `ClearAirCollectionRuns` for collection-job outcomes.
-- `ClearAirCache` for shared station/sensor metadata cache entries.
-- A separate `clear-air-window-collector` Lambda.
-- An EventBridge schedule (default `rate(30 minutes)` in the template).
-- DynamoDB TTL configuration.
-
-**Deployment-status distinction:** The collector and its infrastructure are implemented in the repository, but the existence of the template is not proof that the collector Lambda, EventBridge schedule, run table, or shared cache are deployed and actively operating in AWS. Verify those resources in the AWS account before relying on continuous historical collection. The deployed comparison Lambda's historical profile reads `ClearAirReadings`; if the table does not yet contain enough observations, the UI correctly reports insufficient history.
+- No secrets in the repository. `.env`, `samconfig.toml` and `.aws-sam/` are git-ignored, and deployment packages are checked for `.env` and `.venv` before upload.
+- The OpenAQ key is a Lambda environment variable (moving it to SSM Parameter Store is on the roadmap).
+- Least-privilege IAM: the collector can only write to the readings, runs and cache tables; the compare Lambda can only read readings and read/write the cache; the local development user has access limited to `ClearAir*` tables.
+- Temporary admin credentials used for deployment are deleted after use.
+- Input is validated (coordinates, radius, number of grounds), and requests are rate limited per client.
+- The API returns `Access-Control-Allow-Origin: *` because it serves public, non-personal data; restrict it if you add private features.
 
 ---
 
-## Reliability and failure handling
+## 16. Troubleshooting
 
-The backend includes resilience mechanisms around upstream data retrieval:
-
-- **Station cap:** limits the number of nearest stations compared (default 15).
-- **Parallel fetching:** station data is fetched concurrently (default 5 workers).
-- **Request deadline:** bounds total comparison time and allows completed station results to be returned.
-- **Timeouts:** connect and read timeouts are bounded by the remaining request deadline.
-- **Retries:** transient HTTP 429, 5xx, timeout, and connection failures may be retried with bounded exponential backoff and jitter. Other 4xx errors, including 401, are not retried.
-- **Circuit breaker:** repeated upstream failures open a short cool-down period to avoid continuously sending requests to an unavailable provider.
-- **Rate limiting:** an in-process token bucket provides a secondary per-client limit. It is per Lambda execution environment, not a globally shared quota.
-- **Caching:** station lists and sensor metadata use an in-memory cache, with an optional shared DynamoDB cache layer. Expired cache entries may be served as stale only when upstream requests fail and are labelled as stale.
-- **Partial results:** individual station failures are represented in the response rather than silently discarded.
-- **No-data behaviour:** if no usable reading or cache entry exists, the API reports upstream unavailability rather than inventing readings.
-
-The Phase 3 design decisions are documented in [`docs/phase3-decisions.md`](docs/phase3-decisions.md).
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| Collector fails with `HTTP 401` on `discovery` | `OPENAQ_API_KEY` missing, malformed or expired | Re-enter the key on the Lambda (no quotes or spaces; 64 characters); test it with a direct request |
+| `ResourceNotFoundException` from `history_cli.py` | Tables not deployed, wrong names, or wrong region | Deploy the SAM stack; check `READINGS_TABLE`, `RUNS_TABLE` and the AWS region |
+| `AccessDeniedException` on `dynamodb:Query` | The IAM policy covers old tables only | Extend the policy to `table/ClearAir*` and `table/ClearAir*/index/*` |
+| `{"message":"Not Found"}` from the API | The URL has no route path | Call the route configured in API Gateway (for example `/compare`) |
+| Multi-ground request returns a 400 about `ground_name` | The deployed Lambda still has the old code | Upload the new package and confirm the handler |
+| `UnrecognizedClientException` (invalid security token) | Access key deleted or deactivated | Expected after cleanup; use a profile with valid keys |
+| "Not enough stored history yet" | Fewer than 3 days collected, or the ground is outside the collected areas | Wait for the collector, and add the area to `COLLECTION_LOCATIONS` |
+| `429` from the API | Rate limit reached | Wait for the `Retry-After` period |
+| Slow multi-ground response | Several grounds with many stations | Lower `MAX_WORKERS` if the source returns `429`; confirm the Lambda timeout is 30 s or more |
 
 ---
 
-## Testing and production verification
+## 17. Design decisions
 
-The latest recorded backend test run during this development cycle completed with:
-
-```text
-123 passed in 17.93s
-```
-
-This verifies the tested local code paths at that point in time. It does not by itself prove that every AWS permission, deployed environment variable, upstream API credential, scheduled collector, or production data path is configured correctly.
-
-Production verification completed during this deployment cycle:
-
-- The Lambda code update reached `Active` / `Successful`.
-- The deployed API Gateway accepted single-ground requests.
-- The missing `POST /compare-grounds` API Gateway route was added and attached to the same Lambda integration.
-- The deployed Amplify frontend subsequently completed multi-ground comparisons.
-- The live UI displayed station counts, measured PM2.5 values, distance, observation age, evidence-station selection, and insufficient-history states.
-
-A successful HTTP response alone does not prove that every station fetch succeeded. Check per-station status, `stations_found`, `stations_compared`, and failed-station details when evaluating a result.
+- **Evidence over optimism.** A low reading is not good news if it comes from a distant or old source, so low-confidence grounds are never promoted over solid ones.
+- **Show the age, always.** The problem statement asks when each station last reported, so every number carries its age.
+- **Absolute age, not relative cadence.** The captain cares how old a reading is, not whether it is late for that station. Per-station cadence is a possible refinement.
+- **History is collected, not fetched.** A scheduled collector builds the data that time-of-day windows need, instead of querying the source on every request.
+- **Past pattern, not prediction.** Windows are labelled as past patterns because forecasting would claim more than the data supports.
+- **Ties favour proximity.** A 2 µg/m³ difference is noise, so the closer station breaks near-ties.
+- **Provisioned, not on-demand.** Provisioned capacity inside the free allowance keeps the project at zero cost with predictable limits.
+- **Demo through the real logic.** The seeded scenario exercises the same decision code as live data, so it demonstrates the product rather than a mock-up.
 
 ---
 
-## Security and cost considerations
+## 18. Limitations
 
-### Security
-
-- Keep `backend/.env` and `frontend/.env` local; never commit them.
-- Never commit OpenAQ API keys, AWS access keys, session tokens, or other credentials.
-- Store the production OpenAQ key in Lambda environment configuration or a dedicated secrets service; do not include it in deployment logs or CLI output.
-- If a key is pasted into a chat, issue, screenshot, or shared terminal transcript, treat it as compromised and rotate it.
-- Use least-privilege IAM permissions for Lambda and deployment identities.
-- Do not print the full Lambda configuration when checking deployment status; filter the response to non-secret fields.
-
-### Cost awareness
-
-The project uses managed/serverless AWS services to avoid maintaining an always-on application server. However, serverless does not automatically mean free. Review actual usage and billing for:
-
-- Lambda invocations, duration, and memory allocation.
-- API Gateway requests.
-- DynamoDB read/write capacity and storage.
-- S3 artifact storage and requests.
-- CloudWatch Logs ingestion and retention.
-- Amplify build minutes, hosting, and bandwidth.
-- EventBridge invocations if the historical schedule is activated.
-
-The SAM template specifies capacity settings for its defined resources. Review throughput and expected usage before deploying it. Do not create duplicate tables, schedules, or collector functions without checking existing resources first.
+- PM2.5 and PM10 values are raw concentrations in µg/m³, **not AQI**.
+- Stations do not measure the air at the ground itself. Distance and age are shown so you can judge.
+- Time-of-day windows describe past patterns, **not a forecast**.
+- A window needs history: at least 3 days overall and 5 days for each hour. Right after the collector starts, the app says so instead of guessing.
+- Confidence labels, reliability scores and freshness bands are heuristics, not calibrated probabilities or official standards.
+- Guidance bands apply 24-hour categories to single hourly readings.
+- Station coverage and update timing depend on OpenAQ and the government monitors behind it.
+- History is collected only around the configured locations.
 
 ---
 
-## Limitations and roadmap
+## 19. Roadmap
 
-### Current limitations
-
-- OpenAQ coverage and publication cadence vary by location and station.
-- Some stations may fail or return no valid measurement.
-- A nearby station is not a ground-level sensor at the selected activity location.
-- Historical profiles depend on sufficient stored observations; newly created or sparsely populated history returns `insufficient_history`.
-- The product does not forecast future PM2.5 or PM10.
-- The evidence score is heuristic and has not been calibrated as a probability.
-- The shared DynamoDB cache and scheduled collector must be verified independently in AWS before being treated as active production capabilities.
-- Load-test results should not be interpreted as a comprehensive live OpenAQ/AWS capacity assessment.
-
-### Roadmap
-
-- Verify and operationalise scheduled historical collection.
-- Confirm DynamoDB permissions, retention, and collection coverage.
-- Add production monitoring and alarms for Lambda/API failures and collector health.
-- Measure real OpenAQ latency and rate limits, then tune concurrency and deadlines.
-- Evaluate additional authoritative data sources, including suitable India-specific sources.
-- Improve mobile usability and progressive loading.
-- Expand historical trend and coverage analysis without inventing missing data.
+- Per-station reporting cadence estimated from stored history.
+- Forecast-based windows once enough history exists.
+- Additional authoritative data sources.
+- Secrets in SSM Parameter Store.
+- Full infrastructure-as-code for the compare API, API Gateway and frontend.
+- Saved grounds per user.
 
 ---
 
-## Data source and disclaimer
+## 20. Data source and disclaimer
 
-Air-quality observations are retrieved from the **OpenAQ API v3**: https://docs.openaq.org/
+Air-quality observations come from the [OpenAQ API](https://docs.openaq.org/).
 
-Clear Air Window is an informational decision-support application. It is not an official AQI reporting service, medical advice, a forecasting system, or a guarantee of outdoor safety. Consult official local air-quality advisories and use appropriate judgement when planning outdoor activities.
+Clear Air Window is an informational decision-support tool. Its results are not official AQI measurements, medical advice, or a guarantee of outdoor safety. Always follow official local air-quality advisories.

@@ -70,3 +70,8 @@ def test_outage_on_every_ground_maps_to_503(monkeypatch, limiter):
     out = post({"grounds": [GROUND, GROUND]})
     assert out["statusCode"] == 503
     assert out["headers"]["Retry-After"] == "15"
+
+def test_demo_flag_returns_the_seeded_scenario(limiter):
+    out = post({"demo": True})
+    assert out["statusCode"] == 200
+    assert json.loads(out["body"])["demo"] is True    
