@@ -5,17 +5,32 @@ from services.station_service import discover_stations
 from services.aqi_service import get_station_data
 from services.dynamodb_service import save_observations
 from services.practice_decision import generate_practice_decision
-from services.intelligence import (
-    calculate_distance,
-    calculate_freshness,
-    calculate_reliability
+from services.intelligence import calculate_distance, freshness_policy
+from services.evidence import (
+    POLLUTANTS,
+    SOURCE_NAME,
+    STATE_INACTIVE,
+    STATE_PROCESSING_ERROR,
+    STATE_UPSTREAM_ERROR,
+    build_station_reliability,
+    collect_station_issues,
+    describe_state,
+    flag_possible_duplicates,
+    is_current,
+    is_valid,
+    select_reading,
 )
 
 
 MAX_WORKERS = 5
 
 
-def calculate_data_coverage(comparisons, total_stations):
+def calculate_data_coverage(
+    comparisons,
+    total_stations,
+    failed_stations=None,
+    inactive_stations=None
+):
 
     coverage = {
         "fresh": 0,
@@ -40,9 +55,19 @@ def calculate_data_coverage(comparisons, total_stations):
     return {
         "total_stations": total_stations,
         "stations_compared": len(comparisons),
+        "stations_failed": len(failed_stations or []),
+        "stations_inactive": len(inactive_stations or []),
         "stations_with_pm25": sum(
             1 for station in comparisons
-            if station["pollution"]["pm25"] is not None
+            if is_valid(station["pollution"]["pm25"])
+        ),
+        "stations_with_current_pm25": sum(
+            1 for station in comparisons
+            if is_current(station["pollution"]["pm25"])
+        ),
+        "stations_with_pm10": sum(
+            1 for station in comparisons
+            if is_valid(station["pollution"]["pm10"])
         ),
         **coverage,
         "latest_observation_age_minutes": (
@@ -80,6 +105,16 @@ def fetch_station_data(station):
         return station, None, fetch_time, error
 
 
+def describe_failure(station, state, error):
+    """Short, safe description of why a station is missing from results."""
+    return {
+        "station_id": station["station_id"],
+        "station_name": station.get("station_name"),
+        "state": state,
+        "reason": f"{type(error).__name__}: {str(error)[:200]}"
+    }
+
+
 def compare_ground(ground_name, latitude, longitude, radius=25000):
 
     total_start = time.perf_counter()
@@ -99,6 +134,8 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
     )
 
     comparisons = []
+    failed_stations = []
+    inactive_stations = []
     observations_to_save = []
 
     # 2. PARALLEL OPENAQ FETCHING
@@ -146,6 +183,10 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
                 f"[ERROR] Station {station_id} fetch failed: {error}"
             )
 
+            failed_stations.append(
+                describe_failure(station, STATE_UPSTREAM_ERROR, error)
+            )
+
             continue
 
         try:
@@ -158,76 +199,90 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
             )
 
             observations = data["observations"]
+            available_parameters = data.get("available_parameters")
 
-            pollutants = {}
+            # EACH POLLUTANT IS VALIDATED ON ITS OWN VALUE, UNIT AND
+            # TIMESTAMP. Readings are never altered; problems are flagged.
 
-            for observation in observations:
+            readings = {
+                parameter: select_reading(parameter, observations)
+                for parameter in POLLUTANTS
+            }
 
-                parameter = observation["parameter"]
+            # A station whose sensors have stopped reporting (no valid
+            # reading, last data older than the inactive cut-off) is listed
+            # separately instead of cluttering rankings, maps and storage.
 
-                if parameter in ["pm25", "pm10"]:
-
-                    pollutants[parameter] = {
-                        "value": observation["value"],
-                        "unit": observation["unit"],
-                        "observed_at": observation["observed_at"],
-                        "age_minutes": observation["age_minutes"],
-                        "freshness": observation["freshness"]
-                    }
-
-            # DATA RELIABILITY
-
-            pm25 = pollutants.get("pm25")
-
-            if pm25:
-
-                freshness = calculate_freshness(
-                    pm25["observed_at"]
+            if not any(is_valid(r) for r in readings.values()) and any(
+                r and r["state"] == STATE_INACTIVE
+                for r in readings.values()
+            ):
+                last_seen = max(
+                    (
+                        r for r in readings.values()
+                        if r and r["state"] == STATE_INACTIVE
+                    ),
+                    key=lambda r: r["observed_at"]
                 )
 
-                reliability = calculate_reliability(
-                    distance,
-                    freshness["age_minutes"],
-                    True
+                inactive_stations.append({
+                    "station_id": station_id,
+                    "station_name": station["station_name"],
+                    "distance_km": distance,
+                    "last_observed_at": last_seen["observed_at"],
+                    "last_observed_age_minutes": last_seen["age_minutes"],
+                    "source": SOURCE_NAME
+                })
+
+                continue
+
+            data_states = {
+                parameter: describe_state(
+                    parameter,
+                    readings[parameter],
+                    available_parameters
                 )
+                for parameter in POLLUTANTS
+            }
 
-            else:
+            # DATA RELIABILITY (per pollutant, with a compatible top level)
 
-                freshness = {
-                    "age_minutes": None,
-                    "status": "unavailable"
-                }
-
-                reliability = {
-                    "confidence_score": 0,
-                    "confidence_label": "Insufficient data"
-                }
+            data_reliability = build_station_reliability(
+                distance,
+                readings
+            )
 
             # POLLUTION MEASUREMENTS
 
             pollution = {
-                "pm25": pollutants.get("pm25"),
-                "pm10": pollutants.get("pm10"),
+                "pm25": readings["pm25"],
+                "pm10": readings["pm10"],
+                "data_states": data_states,
                 "assessment": "Raw pollutant concentrations; not AQI"
             }
 
             # COLLECT OBSERVATIONS FOR BATCH WRITE
+            # (invalid readings are never stored)
 
-            available_timestamps = [
-                pollutant["observed_at"]
-                for pollutant in pollutants.values()
-            ]
+            storable = {
+                parameter: reading
+                for parameter, reading in readings.items()
+                if is_valid(reading)
+            }
 
-            if available_timestamps:
+            if storable:
 
-                latest_timestamp = max(available_timestamps)
+                latest_timestamp = max(
+                    reading["observed_at"]
+                    for reading in storable.values()
+                )
 
                 observations_to_save.append({
                     "station_id": station_id,
                     "station_name": station["station_name"],
                     "observed_at": latest_timestamp,
-                    "pm25": pollutants.get("pm25"),
-                    "pm10": pollutants.get("pm10")
+                    "pm25": storable.get("pm25"),
+                    "pm10": storable.get("pm10")
                 })
 
             # INCLUDE STATION IN COMPARISON
@@ -238,6 +293,8 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
 
                 "station_name": station["station_name"],
 
+                "source": SOURCE_NAME,
+
                 "coordinates": {
                     "latitude": station["latitude"],
                     "longitude": station["longitude"]
@@ -247,10 +304,9 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
 
                 "pollution": pollution,
 
-                "data_reliability": {
-                    "freshness": freshness,
-                    "confidence": reliability
-                }
+                "data_reliability": data_reliability,
+
+                "data_issues": collect_station_issues(readings)
 
             })
 
@@ -259,6 +315,12 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
             print(
                 f"[ERROR] Station {station_id} processing failed: {error}"
             )
+
+            failed_stations.append(
+                describe_failure(station, STATE_PROCESSING_ERROR, error)
+            )
+
+    flag_possible_duplicates(comparisons)
 
     # 4. BATCH WRITE TO DYNAMODB
 
@@ -291,13 +353,36 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
     )
 
     # 5. POLLUTION RANKING
+    # Only CURRENT PM2.5 readings compete. Stale readings are never ranked
+    # as if they were current; they are listed separately, not dropped.
 
     pollution_ranking = sorted(
         [
             item for item in comparisons
-            if item["pollution"]["pm25"] is not None
+            if is_current(item["pollution"]["pm25"])
         ],
         key=lambda x: x["pollution"]["pm25"]["value"]
+    )
+
+    older_pm25_readings = sorted(
+        [
+            {
+                "station_id": item["station_id"],
+                "station_name": item["station_name"],
+                "distance_km": item["distance_km"],
+                "value": item["pollution"]["pm25"]["value"],
+                "unit": item["pollution"]["pm25"]["unit"],
+                "observed_at": item["pollution"]["pm25"]["observed_at"],
+                "age_minutes": item["pollution"]["pm25"]["age_minutes"],
+                "freshness": item["pollution"]["pm25"]["freshness"],
+                "source": SOURCE_NAME,
+                "reason": "Too old to rank as a current reading"
+            }
+            for item in comparisons
+            if item["pollution"]["pm25"]
+            and item["pollution"]["pm25"]["state"] == "stale"
+        ],
+        key=lambda x: x["age_minutes"]
     )
 
     # 6. RELIABILITY RANKING
@@ -318,7 +403,9 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
 
     data_coverage = calculate_data_coverage(
         comparisons,
-        len(stations)
+        len(stations),
+        failed_stations,
+        inactive_stations
     )
 
     total_time = time.perf_counter() - total_start
@@ -329,6 +416,8 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
     print(f"DynamoDB batch write: {db_time:.2f}s")
     print(f"Stations discovered: {len(stations)}")
     print(f"Stations successfully compared: {len(comparisons)}")
+    print(f"Stations failed: {len(failed_stations)}")
+    print(f"Stations inactive: {len(inactive_stations)}")
     print(f"Database status: {database_status}")
     print(f"Total comparison time: {total_time:.2f}s")
     print("=========================================\n")
@@ -348,7 +437,18 @@ def compare_ground(ground_name, latitude, longitude, radius=25000):
 
         "pollution_ranking": pollution_ranking,
 
+        "older_pm25_readings": older_pm25_readings,
+
         "reliability_ranking": reliability_ranking,
+
+        "failed_stations": failed_stations,
+
+        "inactive_stations": sorted(
+            inactive_stations,
+            key=lambda x: x["distance_km"]
+        ),
+
+        "freshness_policy": freshness_policy(),
 
         "practice_decision": practice_decision,
 

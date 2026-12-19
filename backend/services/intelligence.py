@@ -30,7 +30,55 @@ def calculate_distance(lat1, lon1, lat2, lon2):
     return round(R * c, 2)
 
 
+# Freshness policy (minutes). Heuristic placeholders pending validation
+# (audit #11), NOT an official standard.
+#
+# Indian government monitors (CPCB/DPCC/IMD, relayed through OpenAQ) publish
+# HOURLY values, so the newest available reading is normally up to an hour old
+# and often 1 to 2 hours old once publishing lag is added. Bands therefore
+# allow one full reporting cycle plus lag before a reading stops counting as
+# current. They should later be replaced by per-station cadence estimated from
+# collected history (roadmap Phase 2 / 7).
+FRESH_MAX_MINUTES = 75        # latest hourly value, normal lag
+AGING_MAX_MINUTES = 150       # one late or missed cycle, still ranked as current
+STALE_MAX_MINUTES = 360       # too old to rank as current, still shown
+INACTIVE_AFTER_MINUTES = 24 * 60  # no reading for a day: station treated as inactive
+
+
+def freshness_status(age_minutes):
+    if age_minutes <= FRESH_MAX_MINUTES:
+        return "fresh"
+
+    if age_minutes <= AGING_MAX_MINUTES:
+        return "aging"
+
+    if age_minutes <= STALE_MAX_MINUTES:
+        return "stale"
+
+    return "very_stale"
+
+
+def freshness_policy():
+    """Thresholds in use, returned with every response so the UI never drifts."""
+    return {
+        "fresh_max_minutes": FRESH_MAX_MINUTES,
+        "current_max_minutes": AGING_MAX_MINUTES,
+        "stale_max_minutes": STALE_MAX_MINUTES,
+        "inactive_after_minutes": INACTIVE_AFTER_MINUTES,
+        "note": (
+            "Government monitors report hourly, so the latest reading is "
+            "normally up to an hour or two old. Heuristic thresholds."
+        ),
+    }
+
+
 def calculate_freshness(timestamp):
+    """
+    Age of an observation and its freshness band.
+
+    Bands come from the freshness policy constants above; they are heuristic
+    placeholders pending validation (audit #11), not an official standard.
+    """
 
     observed_at = datetime.fromisoformat(
         timestamp.replace("Z", "+00:00")
@@ -43,25 +91,21 @@ def calculate_freshness(timestamp):
         (now - observed_at).total_seconds() / 60
     )
 
-    if age_minutes <= 30:
-        status = "fresh"
-
-    elif age_minutes <= 60:
-        status = "aging"
-
-    elif age_minutes <= 180:
-        status = "stale"
-
-    else:
-        status = "very_stale"
-
     return {
         "age_minutes": round(age_minutes, 2),
-        "status": status
+        "status": freshness_status(age_minutes)
     }
 
 
 def calculate_reliability(distance_km, age_minutes, pm25_available):
+    """
+    Heuristic data-reliability indicator for ONE pollutant at one station.
+
+    ``pm25_available`` means "a valid reading exists for the pollutant being
+    scored" (the name is historical). Weights and thresholds are fixed
+    heuristics, not calibrated against measured error (audit #9, #10, #13):
+    the score is NOT a probability, an accuracy figure or a safety measure.
+    """
 
     # Distance score
     distance_score = max(
@@ -70,14 +114,12 @@ def calculate_reliability(distance_km, age_minutes, pm25_available):
     )
 
     # Freshness score
-    if age_minutes <= 30:
-        freshness_score = 100
-    elif age_minutes <= 60:
-        freshness_score = 75
-    elif age_minutes <= 180:
-        freshness_score = 40
-    else:
-        freshness_score = 10
+    freshness_score = {
+        "fresh": 100,
+        "aging": 75,
+        "stale": 40,
+        "very_stale": 10
+    }[freshness_status(age_minutes)]
 
     # Pollutant availability
     availability_score = 100 if pm25_available else 0
@@ -99,5 +141,6 @@ def calculate_reliability(distance_km, age_minutes, pm25_available):
 
     return {
         "confidence_score": round(confidence, 2),
-        "confidence_label": label
+        "confidence_label": label,
+        "score_type": "heuristic_reliability_indicator"
     }

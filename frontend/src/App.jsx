@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   MapPin,
   Wind,
@@ -14,6 +14,55 @@ import {
 import { compareGround } from "./services/api";
 import StationMap from "./components/StationMap";
 
+// Defined outside App so React does not remount it (and every input inside it)
+// on each re-render. Defining it inside App caused the search box to lose focus
+// after every typed character.
+const Card = ({ children, className = "" }) => (
+  <div
+    className={`rounded-2xl border border-white/10 bg-[#171b24] p-5 ${className}`}
+  >
+    {children}
+  </div>
+);
+
+// Shown when the search box is focused but empty.
+const POPULAR_LOCATIONS = [
+  "Delhi, India",
+  "Mumbai, Maharashtra, India",
+  "Bengaluru, Karnataka, India",
+  "Kolkata, West Bengal, India",
+  "Chennai, Tamil Nadu, India",
+  "Patna, Bihar, India",
+];
+
+// Defined outside App so it is not remounted on every render (which would
+// drop keyboard focus from the heading button after each sort).
+function SortHeader({ label, sortKey, sort, onToggle }) {
+  const active = sort.key === sortKey;
+
+  return (
+    <th
+      className="px-3 py-3"
+      aria-sort={
+        active ? (sort.direction === "asc" ? "ascending" : "descending") : "none"
+      }
+    >
+      <button
+        type="button"
+        onClick={() => onToggle(sortKey)}
+        className={`flex items-center gap-1 hover:text-white ${
+          active ? "text-white" : ""
+        }`}
+      >
+        {label}
+        <span className="text-xs">
+          {active ? (sort.direction === "asc" ? "▲" : "▼") : ""}
+        </span>
+      </button>
+    </th>
+  );
+}
+
 function App() {
   const [form, setForm] = useState({
     ground_name: "Test Cricket Ground",
@@ -26,10 +75,26 @@ function App() {
   const [locationResults, setLocationResults] = useState([]);
   const [searchingLocation, setSearchingLocation] = useState(false);
   const [selectedLocation, setSelectedLocation] = useState("");
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const searchBoxRef = useRef(null);
+
+  // Close the suggestion list when clicking outside the search box.
+  useEffect(() => {
+    const onClickOutside = (e) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target)) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener("mousedown", onClickOutside);
+    return () => document.removeEventListener("mousedown", onClickOutside);
+  }, []);
 
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Table sorting. Default: newest reading first.
+  const [sort, setSort] = useState({ key: "freshness", direction: "asc" });
 
   // Handle ground name and radius changes
   const handleChange = (e) => {
@@ -51,7 +116,7 @@ function App() {
       return;
     }
 
-    if (query.length < 3) {
+    if (query.length < 1) {
       setLocationResults([]);
       setSearchingLocation(false);
       return;
@@ -88,7 +153,7 @@ function App() {
           setSearchingLocation(false);
         }
       }
-    }, 500);
+    }, 250);
 
     return () => {
       clearTimeout(timer);
@@ -120,8 +185,16 @@ function App() {
     setSelectedLocation(locationName);
     setLocationSearch(locationName);
     setLocationResults([]);
+    setShowSuggestions(false);
     setError("");
     setResult(null);
+  };
+
+  // Clicking a popular suggestion just fills the box and triggers a normal search.
+  const handlePopularClick = (name) => {
+    setSelectedLocation("");
+    setLocationSearch(name);
+    setShowSuggestions(true);
   };
 
   // Compare nearby air quality stations
@@ -177,7 +250,55 @@ function App() {
 
   // API response data
   const pollutionRanking = result?.pollution_ranking || [];
+
+  const sortValue = (station, key) => {
+    switch (key) {
+      case "station":
+        return station.station_name;
+      case "distance":
+        return station.distance_km;
+      case "pm25":
+        return station.pollution?.pm25?.value;
+      case "pm10":
+        return station.pollution?.pm10?.value;
+      default:
+        return station.pollution?.pm25?.age_minutes;
+    }
+  };
+
+  // Sorted copy for display; the API order is left untouched.
+  // Missing values always sort last; ties fall back to distance.
+  const sortedStations = [...pollutionRanking].sort((a, b) => {
+    const x = sortValue(a, sort.key);
+    const y = sortValue(b, sort.key);
+
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+
+    const order =
+      typeof x === "string" ? x.localeCompare(y) : x - y;
+
+    if (order !== 0) return sort.direction === "asc" ? order : -order;
+
+    return (a.distance_km ?? 0) - (b.distance_km ?? 0);
+  });
+
+  const toggleSort = (key) =>
+    setSort((previous) =>
+      previous.key === key
+        ? {
+            key,
+            direction: previous.direction === "asc" ? "desc" : "asc",
+          }
+        : { key, direction: "asc" }
+    );
+
   const reliabilityRanking = result?.reliability_ranking || [];
+  const olderReadings = result?.older_pm25_readings || [];
+  const failedStations = result?.failed_stations || [];
+  const inactiveStations = result?.inactive_stations || [];
+  const policy = result?.freshness_policy;
   const practiceDecision = result?.practice_decision;
 
   // Decision status styling
@@ -219,18 +340,32 @@ function App() {
     }
   };
 
+  // 93 -> "1 h 33 min", 3000 -> "2 days", 5315883 -> "10 years"
+  const formatAge = (minutes) => {
+    if (minutes === null || minutes === undefined) return "unknown age";
+
+    const m = Math.round(minutes);
+
+    if (m < 60) return `${m} min`;
+
+    if (m < 24 * 60) {
+      const h = Math.floor(m / 60);
+      const rest = m % 60;
+      return rest ? `${h} h ${rest} min` : `${h} h`;
+    }
+
+    const days = Math.floor(m / (24 * 60));
+
+    if (days < 365) return `${days} day${days > 1 ? "s" : ""}`;
+
+    const years = Math.floor(days / 365);
+    return `${years} year${years > 1 ? "s" : ""}`;
+  };
+
   const formatValue = (value) =>
     value === null || value === undefined
       ? "N/A"
       : Number(value).toFixed(1);
-
-  const Card = ({ children, className = "" }) => (
-    <div
-      className={`rounded-2xl border border-white/10 bg-[#171b24] p-5 ${className}`}
-    >
-      {children}
-    </div>
-  );
 
   return (
     <div className="min-h-screen bg-[#0c1018] text-white">
@@ -313,7 +448,7 @@ function App() {
               </div>
 
               {/* Location Search */}
-              <div className="relative">
+              <div className="relative" ref={searchBoxRef}>
                 <label className="mb-2 block text-sm text-gray-400">
                   Search location
                 </label>
@@ -322,8 +457,16 @@ function App() {
                   <input
                     type="text"
                     value={locationSearch}
-                    onChange={(e) => setLocationSearch(e.target.value)}
-                    placeholder="Type here to test..."
+                    onChange={(e) => {
+                      setLocationSearch(e.target.value);
+                      setShowSuggestions(true);
+                      if (e.target.value.trim() !== selectedLocation) {
+                        setSelectedLocation("");
+                      }
+                    }}
+                    onFocus={() => setShowSuggestions(true)}
+                    autoComplete="off"
+                    placeholder="Search a city, area or ground..."
                     className="w-full rounded-xl border border-white/10 bg-[#0c1018] px-4 py-3 text-white outline-none"
                   />
 
@@ -339,7 +482,28 @@ function App() {
                   </div>
                 </div>
 
-                {locationResults.length > 0 && (
+                {showSuggestions &&
+                  !locationSearch.trim() &&
+                  !selectedLocation && (
+                    <div className="absolute z-50 mt-2 w-full overflow-hidden rounded-xl border border-white/10 bg-[#171b24] shadow-2xl">
+                      <p className="px-4 pt-3 pb-1 text-xs uppercase tracking-wide text-gray-500">
+                        Popular locations
+                      </p>
+                      {POPULAR_LOCATIONS.map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => handlePopularClick(name)}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-300 hover:bg-white/10"
+                        >
+                          <MapPin size={17} className="shrink-0 text-emerald-400" />
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                {showSuggestions && locationResults.length > 0 && (
                   <div className="absolute z-50 mt-2 max-h-64 w-full overflow-y-auto rounded-xl border border-white/10 bg-[#171b24] shadow-2xl">
                     {locationResults.map((feature, index) => {
                       const properties = feature.properties;
@@ -637,10 +801,17 @@ function App() {
             {/* Pollution Ranking */}
             <Card>
               <div className="mb-5">
-                <h3 className="text-lg font-semibold">Pollution Ranking</h3>
+                <h3 className="text-lg font-semibold">
+                  Current Station Readings
+                </h3>
 
                 <p className="mt-1 text-sm text-gray-400">
-                  Stations ordered by PM2.5 concentration, lowest first.
+                  Latest PM2.5 reading from each station that reported within
+                  the last {policy ? formatAge(policy.current_max_minutes) : "2.5 h"}.
+                  Newest first by default; click a column heading to sort.
+                  Government monitors report hourly, so readings are normally
+                  up to an hour or two old, and small differences in age
+                  mostly reflect publishing times.
                 </p>
               </div>
 
@@ -648,16 +819,16 @@ function App() {
                 <table className="w-full min-w-[650px] text-left text-sm">
                   <thead className="border-b border-white/10 text-gray-400">
                     <tr>
-                      <th className="px-3 py-3">Station</th>
-                      <th className="px-3 py-3">Distance</th>
-                      <th className="px-3 py-3">PM2.5</th>
-                      <th className="px-3 py-3">PM10</th>
-                      <th className="px-3 py-3">Freshness</th>
+                      <SortHeader label="Station" sortKey="station" sort={sort} onToggle={toggleSort} />
+                      <SortHeader label="Distance" sortKey="distance" sort={sort} onToggle={toggleSort} />
+                      <SortHeader label="PM2.5" sortKey="pm25" sort={sort} onToggle={toggleSort} />
+                      <SortHeader label="PM10" sortKey="pm10" sort={sort} onToggle={toggleSort} />
+                      <SortHeader label="Freshness" sortKey="freshness" sort={sort} onToggle={toggleSort} />
                     </tr>
                   </thead>
 
                   <tbody>
-                    {pollutionRanking.map((station, index) => {
+                    {sortedStations.map((station) => {
                       const freshness =
                         station.data_reliability?.freshness?.status ||
                         station.pollution?.pm25?.freshness ||
@@ -670,9 +841,6 @@ function App() {
                         >
                           <td className="px-3 py-4">
                             <div className="flex items-center gap-3">
-                              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/5 text-xs text-gray-400">
-                                {index + 1}
-                              </span>
 
                               <span className="font-medium">
                                 {station.station_name}
@@ -700,6 +868,10 @@ function App() {
                             >
                               {freshness}
                             </span>
+
+                            <span className="ml-2 text-xs text-gray-500">
+                              {formatAge(station.pollution?.pm25?.age_minutes)} ago
+                            </span>
                           </td>
                         </tr>
                       );
@@ -707,6 +879,70 @@ function App() {
                   </tbody>
                 </table>
               </div>
+
+              {pollutionRanking.length === 0 && (
+                <p className="mt-5 rounded-xl border border-white/10 bg-white/[0.03] p-4 text-sm text-gray-300">
+                  No station has a current PM2.5 reading right now.
+                </p>
+              )}
+
+              {olderReadings.length > 0 && (
+                <details className="mt-5 rounded-xl border border-white/10 bg-white/[0.03] p-4">
+                  <summary className="cursor-pointer text-sm text-gray-300">
+                    {olderReadings.length} more station
+                    {olderReadings.length > 1 ? "s" : ""} with older readings
+                    (not ranked)
+                  </summary>
+
+                  <ul className="mt-3 space-y-1 text-sm text-gray-400">
+                    {olderReadings.map((reading) => (
+                      <li key={reading.station_id}>
+                        {reading.station_name}: {formatValue(reading.value)}{" "}
+                        µg/m³, {formatAge(reading.age_minutes)} ago
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {inactiveStations.length > 0 && (
+                <details className="mt-3 rounded-xl border border-white/10 bg-white/[0.03] p-4">
+                  <summary className="cursor-pointer text-sm text-gray-400">
+                    {inactiveStations.length} station
+                    {inactiveStations.length > 1 ? "s" : ""} not reporting
+                    (no data in the last{" "}
+                    {policy ? formatAge(policy.inactive_after_minutes) : "24 h"})
+                  </summary>
+
+                  <ul className="mt-3 space-y-1 text-sm text-gray-500">
+                    {inactiveStations.map((station) => (
+                      <li key={station.station_id}>
+                        {station.station_name}: last reading{" "}
+                        {formatAge(station.last_observed_age_minutes)} ago
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {failedStations.length > 0 && (
+                <div className="mt-3 rounded-xl border border-orange-400/20 bg-orange-400/5 p-4">
+                  <h4 className="text-sm font-semibold text-orange-300">
+                    {failedStations.length} station
+                    {failedStations.length > 1 ? "s" : ""} could not be
+                    loaded
+                  </h4>
+
+                  <ul className="mt-2 space-y-1 text-xs text-gray-400">
+                    {failedStations.map((failure) => (
+                      <li key={failure.station_id}>
+                        {failure.station_name || failure.station_id}:{" "}
+                        {failure.state.replace("_", " ")}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <p className="mt-4 text-xs text-gray-500">
                 PM2.5 and PM10 values are raw concentrations in µg/m³, not AQI.

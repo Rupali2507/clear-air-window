@@ -6,6 +6,8 @@ import requests
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 
+from services.intelligence import freshness_status
+
 load_dotenv()
 
 API_KEY = os.getenv("OPENAQ_API_KEY")
@@ -140,14 +142,7 @@ def get_station_data(location_id):
             (now - observed_at).total_seconds() / 60
         )
 
-        if age_minutes <= 30:
-            freshness = "fresh"
-        elif age_minutes <= 60:
-            freshness = "aging"
-        elif age_minutes <= 180:
-            freshness = "stale"
-        else:
-            freshness = "very_stale"
+        freshness = freshness_status(age_minutes)
 
         observations.append({
             "parameter": sensor_info.get("parameter", "unknown"),
@@ -175,5 +170,12 @@ def get_station_data(location_id):
     return {
         "location_id": location_id,
         "fetched_at": now.isoformat(),
+        # Pollutants the station has sensors for, so "unsupported" can be
+        # told apart from "no measurement reported".
+        "available_parameters": sorted({
+            info["parameter"]
+            for info in sensor_map.values()
+            if info["parameter"]
+        }),
         "observations": observations
     }
