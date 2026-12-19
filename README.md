@@ -169,6 +169,10 @@ clear-air-window/
 │   │   ├── observation_store.py   # per-pollutant history store
 │   │   ├── collector.py           # scheduled collection run
 │   │   ├── coverage.py            # coverage and collection success
+│   │   ├── http_client.py         # timeouts, retries, circuit breaker, deadline
+│   │   ├── cache.py               # memory + shared DynamoDB cache
+│   │   ├── rate_limit.py          # per-client token bucket
+│   │   ├── providers/             # data-source adapter (OpenAQ)
 │   │   └── dynamodb_service.py
 │   ├── lambda_function.py         # compare API
 │   ├── collector_handler.py       # scheduled collector (EventBridge)
@@ -178,7 +182,8 @@ clear-air-window/
 ├── infra/
 │   └── phase2-template.yaml       # tables, TTL, collector, schedule
 ├── docs/
-│   └── phase2-decisions.md
+│   ├── phase2-decisions.md
+│   └── phase3-decisions.md
 │
 └── README.md
 ```
@@ -286,7 +291,6 @@ Deploy the tables and the scheduled collector with `infra/phase2-template.yaml`
 ## 🚀 Future Enhancements
 
 - Integration of additional authoritative air-quality data sources.
-- Improved caching and API rate-limit handling.
 - Progressive loading of station comparisons.
 - Historical air-quality trend analysis.
 - Hourly air-quality comparisons.
@@ -306,6 +310,7 @@ The project currently includes:
 - OpenAQ API v3 integration.
 - DynamoDB observation storage, one item per pollutant observation.
 - Scheduled collection (EventBridge + collector Lambda) with per-run status records and coverage reporting.
+- Request time budget with partial results, retries with backoff, circuit breaker, shared DynamoDB cache and per-client rate limiting (`docs/phase3-decisions.md`).
 - Location-based monitoring station discovery.
 - Pollutant comparison and evidence reliability assessment.
 - Production frontend successfully communicating with the deployed backend.

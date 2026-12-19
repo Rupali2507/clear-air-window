@@ -1,10 +1,39 @@
 import json
+
 from services.comparison_engine import compare_ground
+from services.http_client import CircuitOpenError, ProviderUnavailable
+from services.rate_limit import client_key, limiter
+
+CORS_HEADERS = {
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": "*"
+}
+
+
+def _response(status, body, extra_headers=None):
+    return {
+        "statusCode": status,
+        "headers": {**CORS_HEADERS, **(extra_headers or {})},
+        "body": json.dumps(body, default=str)
+    }
 
 
 def lambda_handler(event, context):
 
     try:
+        allowed, retry_after = limiter.allow(client_key(event))
+
+        if not allowed:
+            return _response(
+                429,
+                {
+                    "error": "Too many requests. Please wait and try again.",
+                    "code": "rate_limited",
+                    "retry_after_seconds": retry_after
+                },
+                {"Retry-After": str(retry_after)}
+            )
+
         body = event.get("body")
 
         if isinstance(body, str):
@@ -34,31 +63,38 @@ def lambda_handler(event, context):
             radius
         )
 
-        return {
-            "statusCode": 200,
-            "headers": {
-                "Content-Type": "application/json",
-                "Access-Control-Allow-Origin": "*"
-            },
-            "body": json.dumps(result, default=str)
-        }
+        return _response(200, result)
 
     except (KeyError, ValueError, TypeError) as error:
 
-        return {
-            "statusCode": 400,
-            "body": json.dumps({
-                "error": str(error)
-            })
-        }
+        return _response(400, {"error": str(error), "code": "bad_request"})
+
+    except ProviderUnavailable as error:
+
+        # The data source cannot be used and nothing usable is cached.
+        # Say so plainly instead of timing out or guessing.
+        print("Data source unavailable:", str(error))
+
+        retry = 30 if isinstance(error, CircuitOpenError) else 15
+
+        return _response(
+            503,
+            {
+                "error": (
+                    "The air-quality data source is temporarily unavailable. "
+                    "No readings could be retrieved."
+                ),
+                "code": "upstream_unavailable",
+                "retry_after_seconds": retry
+            },
+            {"Retry-After": str(retry)}
+        )
 
     except Exception as error:
 
         print("Lambda error:", str(error))
 
-        return {
-            "statusCode": 500,
-            "body": json.dumps({
-                "error": "Internal server error"
-            })
-        }
+        return _response(
+            500,
+            {"error": "Internal server error", "code": "internal_error"}
+        )

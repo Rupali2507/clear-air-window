@@ -1,11 +1,11 @@
 import os
 import time
-import threading
-import requests
 
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 
+from services.cache import cache
+from services.http_client import get_json
 from services.intelligence import freshness_status
 
 load_dotenv()
@@ -18,60 +18,25 @@ HEADERS = {
     "X-API-Key": API_KEY
 }
 
-# Sensor metadata cache: station_id -> (cached_data, expiry_time)
-SENSOR_CACHE = {}
-
+# Sensor metadata changes rarely: cached in memory and in the shared
+# DynamoDB cache (Phase 3, #2 / #24).
 SENSOR_CACHE_TTL = 24 * 60 * 60  # 24 hours
-
-SENSOR_CACHE_LOCK = threading.Lock()
 
 
 def get_sensor_metadata(location_id):
 
-    now = time.time()
-
-    # 1. CHECK CACHE
-    with SENSOR_CACHE_LOCK:
-
-        cached = SENSOR_CACHE.get(location_id)
-
-        if cached and now < cached["expires_at"]:
-
-            print(
-                f"[CACHE HIT] Station {location_id} | "
-                "Using cached sensor metadata"
-            )
-
-            return cached["sensors"]
-
-    # 2. FETCH FROM OPENAQ IF CACHE MISS
-    sensors_url = f"{BASE_URL}/locations/{location_id}/sensors"
-
-    start = time.perf_counter()
-
-    response = requests.get(
-        sensors_url,
-        headers=HEADERS,
-        timeout=30
+    sensors, meta = cache.get_or_fetch(
+        f"sensors:{location_id}",
+        SENSOR_CACHE_TTL,
+        lambda: get_json(
+            f"{BASE_URL}/locations/{location_id}/sensors",
+            headers=HEADERS
+        )["results"],
     )
 
-    response.raise_for_status()
-
-    sensors = response.json()["results"]
-
-    # 3. STORE IN CACHE
-    with SENSOR_CACHE_LOCK:
-
-        SENSOR_CACHE[location_id] = {
-            "sensors": sensors,
-            "expires_at": time.time() + SENSOR_CACHE_TTL
-        }
-
-    elapsed = time.perf_counter() - start
-
     print(
-        f"[CACHE MISS] Station {location_id} | "
-        f"Fetched sensor metadata in {elapsed:.2f}s"
+        f"[CACHE] Station {location_id} | sensor metadata "
+        f"from {meta['source']}"
     )
 
     return sensors
@@ -89,14 +54,11 @@ def get_station_data(location_id):
 
     latest_start = time.perf_counter()
 
-    latest_response = requests.get(
+    latest_payload = get_json(
         latest_url,
         headers=HEADERS,
-        params={"limit": 100},
-        timeout=30
+        params={"limit": 100}
     )
-
-    latest_response.raise_for_status()
 
     latest_time = time.perf_counter() - latest_start
 
@@ -108,7 +70,7 @@ def get_station_data(location_id):
     # 3. PARSE LATEST OBSERVATIONS
     parsing_start = time.perf_counter()
 
-    readings = latest_response.json()["results"]
+    readings = latest_payload["results"]
 
     # Build sensor lookup
     sensor_map = {

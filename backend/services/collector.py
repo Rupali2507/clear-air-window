@@ -22,7 +22,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
-from services.aqi_service import get_station_data
 from services.evidence import (
     POLLUTANTS,
     STATE_INACTIVE,
@@ -35,7 +34,7 @@ from services.observation_store import (
     record_run,
     write_readings,
 )
-from services.station_service import discover_stations
+from services.providers import get_provider
 
 # Gentle on OpenAQ rate limits; tuned from load tests in Phase 3.
 COLLECTOR_WORKERS = int(os.getenv("COLLECTOR_WORKERS", "3"))
@@ -52,6 +51,14 @@ DEFAULT_LOCATIONS = [
         "radius": 25000,
     }
 ]
+
+
+def discover_stations(latitude, longitude, radius=25000):
+    return get_provider().discover_stations(latitude, longitude, radius)
+
+
+def get_station_data(station_id):
+    return get_provider().get_station_data(station_id)
 
 
 def _iso(moment):

@@ -57,6 +57,20 @@ Resources:
         AttributeName: expires_at
         Enabled: true
 
+  # Shared cache for station lists and sensor metadata (Phase 3).
+  CacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ClearAirCache
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: cache_key, AttributeType: S }
+      KeySchema:
+        - { AttributeName: cache_key, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
   CollectorFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -77,12 +91,16 @@ Resources:
           RUNS_TABLE: !Ref RunsTable
           RETENTION_DAYS: !Ref RetentionDays
           COLLECTION_LOCATIONS: !Ref CollectionLocations
+          SHARED_CACHE_TABLE: !Ref CacheTable
       Policies:
         - Version: "2012-10-17"
           Statement:
             - Effect: Allow
               Action: [dynamodb:PutItem, dynamodb:Query]
               Resource: [!GetAtt ReadingsTable.Arn, !GetAtt RunsTable.Arn]
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt CacheTable.Arn
       Events:
         Schedule:
           Type: Schedule
@@ -94,8 +112,12 @@ Outputs:
   ReadingsTableArn:
     Value: !GetAtt ReadingsTable.Arn
     Description: >
-      Add dynamodb:PutItem on this ARN to the role of the existing compare
-      Lambda (it still writes observations until Phase 3), and set its
-      READINGS_TABLE env var to ClearAirReadings.
+      Compare Lambda role: add dynamodb:Query on this ARN (last-known
+      fallback) and set READINGS_TABLE=ClearAirReadings. It no longer writes.
+  CacheTableArn:
+    Value: !GetAtt CacheTable.Arn
+    Description: >
+      Compare Lambda role: add dynamodb:GetItem and dynamodb:PutItem on this
+      ARN and set SHARED_CACHE_TABLE=ClearAirCache.
   CollectorFunctionName:
     Value: !Ref CollectorFunction
